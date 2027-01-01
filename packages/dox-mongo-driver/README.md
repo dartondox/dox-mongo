@@ -4,7 +4,7 @@ A MongoDB driver in pure Dart. It uses one connection pool for all isolates of a
 
 This package is the driver only. For typed models and a query builder, use `dox_mongo`.
 
-The driver is not complete. It connects to one server, MongoDB 7.0 or newer. Replica sets, `mongodb+srv://` and transactions do not work yet.
+The driver connects to one server or to a replica set, MongoDB 7.0 or newer. It does not support sharded clusters.
 
 ## Install
 
@@ -31,9 +31,36 @@ Future<void> main() async {
 
 A password can contain the characters `@`, `:`, `/`, `?`, `#`, `%` or `&`. Percent-encode these characters in the connection string. For example, write `p%40ss` for the password `p@ss`. The function `Uri.encodeComponent` does this for you.
 
-The driver opens connections when it needs them. The option `maxPoolSize` is the limit for the process. Its default value is 100. The driver stops a connect after 15 seconds, also if `connectTimeoutMS` is longer.
+The driver opens connections when it needs them. The option `maxPoolSize` is the limit of the process for each server. Its default value is 100. The driver stops a connect after 15 seconds, also if `connectTimeoutMS` is longer.
 
 To use TLS, add `tls=true`. If your server has a private certificate authority, also add `tlsCAFile=/path/to/ca.pem`.
+
+## Connect to a replica set
+
+Write the members in the connection string, and the name of the set:
+
+```dart
+MongoClient client = MongoClient.open(
+  'mongodb://app:secret@db1:27017,db2:27017,db3:27017/blog'
+  '?authSource=admin&replicaSet=rs0',
+);
+```
+
+One member is sufficient, because the driver gets the other members from it. If you write more members, your app can also start when one of them is down.
+
+For a `mongodb+srv://` connection string, the driver gets the members from DNS.
+
+### When the primary stops
+
+The commands wait until the replica set has a new primary. Then the driver continues with the new primary. Your app does not have to open the client again.
+
+If there is no primary after 30 seconds, the command fails with a `MongoConnectionException`. The error shows the state of each server. To change the time, set `serverSelectionTimeoutMS`.
+
+The driver sends a read or a write again one time after a connection error. The server does a repeated write only one time. The driver does not repeat `updateMany`, `deleteMany` and `runCommand` after a connection error. If the server has too much load, the driver waits a short time and tries a maximum of two more times. To stop this, set `retryReads=false` or `retryWrites=false`.
+
+### Read from a secondary
+
+By default, all reads go to the primary. To read from a secondary, add `readPreference=secondaryPreferred`. A secondary can have old data. To read your own writes there, use a session.
 
 ## Write
 
@@ -68,6 +95,38 @@ await for (BsonDocument post in posts.find(
 ```
 
 `find` and `aggregate` give a `MongoCursor`. The cursor is a stream, and it reads the rows in batches. To get all the rows in a list, call `toList()`.
+
+## Use a transaction
+
+The writes in a transaction all occur together, or none of them occurs. A transaction is possible only on a replica set.
+
+```dart
+await client.transaction((MongoSession session) async {
+  await accounts.updateOne(from, take, session: session);
+  await accounts.updateOne(to, give, session: session);
+});
+```
+
+Give the `session` to each command. A command without the session is not a part of the transaction.
+
+If your function throws an error, the driver aborts the transaction. You then get the same error.
+
+Your function can run more than one time. For example, this occurs when a different transaction changed the same document. Thus, do not send an email or change a variable of your app in the function.
+
+To control each step, use `startTransaction`, `commitTransaction` and `abortTransaction` of a session.
+
+## Read your own writes
+
+In a session, each read sees the writes before it. This is also true for a read from a secondary.
+
+```dart
+MongoSession session = client.startSession();
+await posts.insertOne(post, session: session);
+await posts.findOne(filter, session: session);
+await session.end();
+```
+
+For this, set `readConcernLevel=majority` and `w=majority` in the connection string. Use a session for one command at a time.
 
 ## Use your own classes
 
@@ -105,7 +164,7 @@ await typed.insertOne(Post('Hello'));
 
 ## Use the pool in other isolates
 
-Send the `handle` of the client to the other isolate. All isolates then share the connections.
+Send the `handle` of the client to the other isolate. All isolates then share the connections. Keep the first isolate alive, and do not close its client while other isolates use it. Close the client before its isolate ends. If you do not, its pools stay until the process ends.
 
 ```dart
 MongoClient client = MongoClient.fromHandle(handle);

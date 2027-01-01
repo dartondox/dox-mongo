@@ -5,4 +5,4 @@
 ///   classes, with no document in between.
 library;
 
-export 'src/bson/bson.dart';
+export 'src/bson/bson.dart' hide BsonRaw;

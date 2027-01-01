@@ -145,7 +145,7 @@ final class MongoUrl {
     List<String> parts = _hosts.split(',');
     if (!_isSrv) {
       return <MongoHost>{
-        for (int i = 0; i < parts.length; i++) _host(parts[i], i + 1),
+        for (int i = 0; i < parts.length; i++) readHost(parts[i], i + 1),
       }.toList();
     }
     if (parts.length > 1) {
@@ -164,8 +164,9 @@ final class MongoUrl {
     r'[\x00-\x20\x7f"<>\\^`{|}\[\]@#%&;=]',
   );
 
-  /// [number]: its place in the list, from 1.
-  static MongoHost _host(String text, int number) {
+  /// One host of a list, also of the list that a server gives. [number]: its
+  /// place there, from 1.
+  static MongoHost readHost(String text, int number) {
     String part = 'host $number';
     String host = text;
     String? port;

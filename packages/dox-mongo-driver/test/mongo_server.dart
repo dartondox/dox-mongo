@@ -51,14 +51,15 @@ final class MongoTestServer {
     if (port == null) {
       if (folder.existsSync()) folder.deleteSync(recursive: true);
       folder.createSync();
-      await _certificates(folder);
-      await _run('docker', <String>[
+      await certificates(folder);
+      await run('docker', <String>[
         'create',
         '--rm',
         '--name=$name',
         '--publish=127.0.0.1::27017',
         // in memory: fast, and nothing stays on the disk
         '--tmpfs=/data/db',
+        '--tmpfs=/data/configdb',
         '--env=MONGO_INITDB_ROOT_USERNAME=$user',
         '--env=MONGO_INITDB_ROOT_PASSWORD=$password',
         'mongo:$version',
@@ -74,8 +75,8 @@ final class MongoTestServer {
         'while kill -0 $pid 2>/dev/null; do sleep 1; done; '
             'docker rm --force --volumes $name; rm -rf "${folder.path}"',
       ], mode: ProcessStartMode.detached);
-      await _run('docker', <String>['cp', folder.path, '$name:/certs']);
-      await _run('docker', <String>['start', name]);
+      await run('docker', <String>['cp', folder.path, '$name:/certs']);
+      await run('docker', <String>['start', name]);
       port = await _portOf(name);
     }
     MongoTestServer server = MongoTestServer._(int.parse(port!), folder);
@@ -121,7 +122,7 @@ final class MongoTestServer {
     }
   }
 
-  static Future<void> _run(String program, List<String> arguments) async {
+  static Future<void> run(String program, List<String> arguments) async {
     ProcessResult result = await Process.run(program, arguments);
     if (result.exitCode == 0) return;
     throw StateError(
@@ -131,22 +132,22 @@ final class MongoTestServer {
   }
 
   /// An authority with a certificate for `localhost`, and another authority.
-  static Future<void> _certificates(Directory folder) async {
+  static Future<void> certificates(Directory folder) async {
     String at = folder.path;
     for (String name in <String>['ca', 'other']) {
-      await _run('openssl', <String>[
+      await run('openssl', <String>[
         ...<String>['req', '-x509', '-newkey', 'rsa:2048', '-nodes'],
         ...<String>['-days', '30', '-subj', '/CN=dox test $name'],
         ...<String>['-keyout', '$at/$name.key', '-out', '$at/$name.pem'],
       ]);
     }
-    await _run('openssl', <String>[
+    await run('openssl', <String>[
       ...<String>['req', '-newkey', 'rsa:2048', '-nodes'],
       ...<String>['-subj', '/CN=localhost'],
       ...<String>['-keyout', '$at/server.key', '-out', '$at/server.csr'],
     ]);
     File('$at/server.ext').writeAsStringSync('subjectAltName=DNS:localhost\n');
-    await _run('openssl', <String>[
+    await run('openssl', <String>[
       ...<String>['x509', '-req', '-days', '30', '-in', '$at/server.csr'],
       ...<String>['-CA', '$at/ca.pem', '-CAkey', '$at/ca.key'],
       ...<String>['-CAcreateserial', '-extfile', '$at/server.ext'],
@@ -156,7 +157,7 @@ final class MongoTestServer {
       File('$at/server.key').readAsStringSync() +
           File('$at/server.crt').readAsStringSync(),
     );
-    await _run('chmod', <String>['-R', 'a+rX', at]);
+    await run('chmod', <String>['-R', 'a+rX', at]);
   }
 }
 

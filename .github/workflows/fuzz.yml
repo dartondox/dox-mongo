@@ -6,10 +6,14 @@ name: Fuzz
 # - bson (package covfuzz): the BSON reader. First 2 million random changes of
 #   the seeds, then 60 s where an input that reaches new code is kept and
 #   changed again (coverage from the Dart VM service).
+# - hello (package covfuzz): the same two parts for what the monitor reads of a
+#   server of a replica set, and for the news that the other isolates get.
 # - replies and login: 60 s of random changes, sent by a server on a loopback
 #   port of the job to a connection of the driver.
 # A bson run fails when an error is not a BsonException, or when a document
-# that was read and written has other bytes the next time. The others fail when
+# that was read and written has other bytes the next time. A hello run fails
+# when an error is not a MongoException, or when the news are not the same after
+# they were written and read. The others fail when
 # a command does not end in 5 s, ends with an error that is not a
 # MongoException, or has another result when the bytes come in pieces. The log
 # shows the input that fails and the random seed. The failed inputs are
@@ -39,7 +43,7 @@ jobs:
       # every target runs, also after one fails
       fail-fast: false
       matrix:
-        target: [bson, replies, login]
+        target: [bson, hello, replies, login]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,7 +56,7 @@ jobs:
       # a new target must be in the list above
       - name: Check that the list has all targets
         working-directory: packages/dox-mongo-driver
-        run: test "$(echo fuzz/*.dart)" = "fuzz/bson.dart fuzz/login.dart fuzz/replies.dart"
+        run: test "$(echo fuzz/*.dart)" = "fuzz/bson.dart fuzz/hello.dart fuzz/login.dart fuzz/replies.dart"
       - name: Fuzz ${{ matrix.target }}
         working-directory: packages/dox-mongo-driver
         env:

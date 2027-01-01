@@ -55,6 +55,11 @@ final class RepliesTarget extends AsyncFuzzTarget {
     ScriptedServer.seed(ScriptedServer.distinct, <String>[
       '{"values":[1,"a",{"b":null}],"ok":1.0}',
     ]),
+    ScriptedServer.seed(ScriptedServer.find, <String>[
+      r'{"cursor":{"firstBatch":[],"id":0,"ns":"a.b"},"ok":1.0,'
+          r'"$clusterTime":{"clusterTime":{"$timestamp":{"t":7,"i":1}},"s":1},'
+          r'"operationTime":{"$timestamp":{"t":7,"i":1}}}',
+    ]),
     ScriptedServer.seed(ScriptedServer.bulk, <String>[
       '{"n":1,"upserted":[{"index":0,"_id":1}],"nModified":0,"ok":1.0}',
       '{"n":1,"ok":1.0}',

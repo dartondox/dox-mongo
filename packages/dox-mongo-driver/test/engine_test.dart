@@ -38,14 +38,17 @@ void main() {
     }
   }
 
-  /// The operations and the idle connections of the clients named [appName].
-  Future<List<BsonDocument>> connections(String appName) => admin.aggregate(
-    <BsonWritable>[
-      Doc(r'{"$currentOp":{"allUsers":true,"idleConnections":true}}'),
-      BsonDocument()
-        ..setDocument(r'$match', BsonDocument()..setString('appName', appName)),
-    ],
-  ).toList();
+  /// The operations and the idle connections of the clients named [appName],
+  /// without the ones that ask how the server is.
+  Future<List<BsonDocument>> connections(String appName) =>
+      admin.aggregate(<BsonWritable>[
+        Doc(r'{"$currentOp":{"allUsers":true,"idleConnections":true}}'),
+        BsonDocument()..setDocument(
+          r'$match',
+          Doc(r'{"command.hello":{"$exists":false}}')
+            ..setString('appName', appName),
+        ),
+      ]).toList();
 
   /// Lets the next [times] commands [name] of the clients named [appName] fail.
   Future<void> failNext(String name, String appName, String data) =>
@@ -439,7 +442,9 @@ void main() {
     });
 
     test('the labels of an error, and a connection that breaks', () async {
-      MongoClient one = MongoClient.open(server.url('appName=labels'));
+      MongoClient one = MongoClient.open(
+        server.url('appName=labels&retryReads=false'),
+      );
       MongoDatabase database = one.database('engine');
       await failNext(
         'find',
@@ -470,28 +475,37 @@ void main() {
       one.close();
     });
 
+    test('a read that breaks goes out again', () async {
+      MongoClient one = MongoClient.open(server.url('appName=again'));
+      MongoCollection<BsonDocument> rows = one
+          .database('engine')
+          .collection('a');
+      await failNext('find', 'again', '"closeConnection":true');
+      expect(await rows.findOne(all), isNull);
+      // no retry for a write of a single server: it can not know if it is done
+      await failNext('insert', 'again', '"closeConnection":true');
+      await expectLater(
+        rows.insertOne(Doc('{}')),
+        throwsA(isA<MongoConnectionException>()),
+      );
+      one.close();
+    });
+
     test('a server that is not there', () async {
       ServerSocket none = await ServerSocket.bind('127.0.0.1', 0);
       int port = none.port;
       await none.close();
       await expectLater(
-        ping('mongodb://u:hidden@127.0.0.1:$port/'),
+        ping(
+          'mongodb://u:hidden@127.0.0.1:$port/?serverSelectionTimeoutMS=700',
+        ),
         fails<MongoConnectionException>(
           allOf(contains('127.0.0.1:$port'), isNot(contains('hidden'))),
         ),
       );
     });
 
-    test('what one server can not do', () {
-      for (String url in <String>[
-        'mongodb+srv://cluster.example.com/',
-        'mongodb://a,b/',
-      ]) {
-        expect(
-          () => MongoClient.open(url),
-          fails<MongoException>(contains('one server')),
-        );
-      }
+    test('a connection string or a timeout that is wrong', () {
       expect(
         () => MongoClient.open('mongodb://u:pass word@h:x/'),
         fails<MongoException>(isNot(contains('pass word'))),

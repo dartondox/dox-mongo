@@ -11,7 +11,11 @@ import 'package:dox_mongo_driver/dox_mongo_driver.dart';
 ///
 /// It answers `hello` like MongoDB 8.0, unless the test wants another answer.
 base class FakeMongo {
-  FakeMongo(this._answer);
+  FakeMongo(this._answer, {this._answerMonitor});
+
+  /// Like [_answer], for the connections of the monitor. They do not count in
+  /// [connections].
+  final List<int>? Function(FakePeer peer, FakeCommand command)? _answerMonitor;
 
   /// Gets each command. Gives the bytes to send, see [reply]. Null: what a
   /// good server says. An empty list: nothing.
@@ -19,6 +23,9 @@ base class FakeMongo {
 
   late final ServerSocket _server;
   int connections = 0;
+
+  /// The connections that are open now, also those of the monitor.
+  int open = 0;
 
   int get port => _server.port;
 
@@ -31,6 +38,7 @@ base class FakeMongo {
 
   void _serve(Socket socket) {
     connections++;
+    open++;
     socket
       ..setOption(SocketOption.tcpNoDelay, true)
       ..setRawOption(_reset)
@@ -52,13 +60,22 @@ base class FakeMongo {
         got.add(Uint8List.sublistView(all, at));
       },
       onError: (Object _) {},
-      onDone: socket.destroy,
+      onDone: () {
+        open--;
+        socket.destroy();
+      },
     );
   }
 
   void _take(FakePeer peer, FakeCommand command) {
+    if (command.name == 'hello' && !command.document.contains('helloOk')) {
+      // only the connections of the pool say that
+      if (!peer.isMonitor) connections--;
+      peer.isMonitor = true;
+    }
     List<int> bytes =
-        _answer(peer, command) ?? reply(command.id, peer.usual(command));
+        (peer.isMonitor ? _answerMonitor : _answer)?.call(peer, command) ??
+        reply(command.id, peer.usual(command));
     if (bytes.isNotEmpty && !peer.isClosed) peer.socket.add(bytes);
   }
 
@@ -148,6 +165,7 @@ final class FakePeer {
 
   final Socket socket;
   bool isClosed = false;
+  bool isMonitor = false;
 
   /// How many commands came on this connection.
   int step = 0;

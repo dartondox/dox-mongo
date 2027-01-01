@@ -8,6 +8,7 @@ import 'package:dox_mongo_driver/src/engine/command.dart';
 import 'package:dox_mongo_driver/src/engine/driver.dart';
 import 'package:dox_mongo_driver/src/engine/handshake.dart';
 import 'package:dox_mongo_driver/src/engine/op_msg.dart';
+import 'package:dox_mongo_driver/src/engine/server.dart';
 import 'package:dox_mongo_driver/src/engine/settings.dart';
 import 'package:dox_mongo_driver/src/exceptions.dart';
 import 'package:dox_mongo_driver/src/mongo_exception.dart';
@@ -26,6 +27,9 @@ final class MongoConnection extends PoolConnection {
   /// Only before it is ready.
   late final Handshake _handshake = Handshake(_settings.mongo);
 
+  /// The login is done.
+  bool _isOpen = false;
+
   ServerLimits _limits = ServerLimits.usual;
 
   /// The limits of the server of each pool, for the writes that are split
@@ -41,16 +45,23 @@ final class MongoConnection extends PoolConnection {
     _limits.document,
     _limits.message,
     _limits.writes,
+    _limits.hasSessions,
+    _limits.isMember,
   ];
 
   @override
-  void restore(List<Object?> state) => _setLimits(
-    ServerLimits(
-      document: state[0]! as int,
-      message: state[1]! as int,
-      writes: state[2]! as int,
-    ),
-  );
+  void restore(List<Object?> state) {
+    _isOpen = true;
+    _setLimits(
+      ServerLimits(
+        document: state[0]! as int,
+        message: state[1]! as int,
+        writes: state[2]! as int,
+        hasSessions: state[3]! as bool,
+        isMember: state[4]! as bool,
+      ),
+    );
+  }
 
   void _setLimits(ServerLimits limits) => _known[pool] = _limits = limits;
 
@@ -116,6 +127,7 @@ final class MongoConnection extends PoolConnection {
       }
       if (message == null) {
         _setLimits(_handshake.limits);
+        _isOpen = true;
         opened();
       } else {
         _send(message);
@@ -123,20 +135,29 @@ final class MongoConnection extends PoolConnection {
     }
   }
 
+  /// An error of the login says that the others can not log in either. Only the
+  /// connection knows that it was the login: see [MongoServer.loginFailed].
+  @override
+  bool clears(Object error) {
+    // it is closed by now, so its state does not say where it was
+    if (!_isOpen && _handshake.hasAnswer) {
+      MongoServer.loginFailed(pool, error, generation);
+    }
+    return false;
+  }
+
   // ---- commands ----
 
   @override
   void put(covariant Command<Object?> request, List<Object?> values) {
-    request.finish(_settings);
-    if (request.message.len > _limits.message) {
+    request.finish(_settings.mongo, _limits);
+    if (request.length > _limits.message) {
       throw MongoException(
-        'the command has ${request.message.len} bytes, and the server takes '
+        'the command has ${request.length} bytes, and the server takes '
         '${_limits.message}',
       );
     }
-    if (len == 0) return request.swap(this);
-    // the server answered before it read all of the last command
-    bytes(Uint8List.sublistView(request.message.out, 0, request.message.len));
+    request.giveTo(this);
   }
 
   /// MongoDB has no message for it: the server stops a read when the connection

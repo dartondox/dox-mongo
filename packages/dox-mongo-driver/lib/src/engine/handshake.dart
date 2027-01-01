@@ -10,12 +10,14 @@ import 'package:dox_mongo_driver/src/login/scram_login.dart';
 import 'package:dox_mongo_driver/src/mongo_exception.dart';
 import 'package:dox_mongo_driver/src/url/mongo_settings.dart';
 
-/// What one server takes, from its answer to `hello`.
+/// What one server takes, from its answer to `hello` on a connection.
 final class ServerLimits {
   const ServerLimits({
     required this.document,
     required this.message,
     required this.writes,
+    this.hasSessions = false,
+    this.isMember = false,
   });
 
   /// All servers have these today, so they count until the first answer.
@@ -33,6 +35,13 @@ final class ServerLimits {
 
   /// The most writes in one command.
   final int writes;
+
+  /// The server takes the id of a session. The connection knows it best: what
+  /// the monitor says can be from before or after.
+  final bool hasSessions;
+
+  /// It is in a replica set, or waits for one.
+  final bool isMember;
 }
 
 /// The first messages of a connection: `hello`, and the login.
@@ -62,7 +71,8 @@ final class Handshake {
   /// 7.0, see `wireversion-featurelist` of the specs.
   static const int _oldestVersion = 21;
 
-  static const int _commandNotFound = 59;
+  /// Of a server that does not know `hello`: only those before 4.4.2.
+  static const int commandNotFound = 59;
 
   // ---- hello ----
 
@@ -70,7 +80,8 @@ final class Handshake {
     BsonWriter out = _start('hello');
     out
       ..writeBool('helloOk', true)
-      ..writeDocument('client', _client(_settings.appName));
+      ..writeDocument('client', client(_settings.appName))
+      ..writeString('backpressure', backpressure);
     MongoCredential? credential = _credential;
     if (credential != null) {
       out
@@ -91,7 +102,12 @@ final class Handshake {
   /// connection.
   static const int _maxClient = 512;
 
-  static BsonDocument _client(String? appName) {
+  /// The server can say that it has too much to do, see the spec
+  /// `client-backpressure`.
+  static const String backpressure = '2';
+
+  /// What the server writes in its log about this client.
+  static BsonDocument client(String? appName) {
     BsonDocument client = _describe(appName, full: true);
     return client.toBytes().length <= _maxClient
         ? client
@@ -131,7 +147,11 @@ final class Handshake {
     return client;
   }
 
+  /// The server answered to `hello`: what comes now is the login.
+  bool hasAnswer = false;
+
   BsonWriter? _readHello(BsonDocument answer) {
+    hasAnswer = true;
     int newest = answer.getIntOrNull('maxWireVersion') ?? 0;
     if (newest < _oldestVersion) throw _tooOld;
     if (answer.getStringOrNull('msg') == 'isdbgrid') {
@@ -143,6 +163,10 @@ final class Handshake {
       document: _limit(answer, 'maxBsonObjectSize'),
       message: _limit(answer, 'maxMessageSizeBytes'),
       writes: _limit(answer, 'maxWriteBatchSize'),
+      hasSessions: answer.getIntOrNull('logicalSessionTimeoutMinutes') != null,
+      isMember:
+          answer.getStringOrNull('setName') != null ||
+          (answer.getBoolOrNull('isreplicaset') ?? false),
     );
     if (_credential == null) return null;
     BsonDocument? first = answer.getDocumentOrNull('speculativeAuthenticate');
@@ -249,8 +273,7 @@ final class Handshake {
 
   /// The server refused a message of the handshake.
   MongoException refused(MongoServerException error) {
-    // only servers before 4.4.2 do not know it
-    if (error.code == _commandNotFound) return _tooOld;
+    if (error.code == commandNotFound) return _tooOld;
     return MongoServerException(
       'the login failed: ${error.message}',
       code: error.code,

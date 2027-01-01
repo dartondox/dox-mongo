@@ -7,6 +7,7 @@ import 'package:dox_mongo_driver/src/engine/fields.dart';
 import 'package:dox_mongo_driver/src/engine/runner.dart';
 import 'package:dox_mongo_driver/src/index.dart';
 import 'package:dox_mongo_driver/src/results.dart';
+import 'package:dox_mongo_driver/src/session.dart';
 import 'package:dox_mongo_driver/src/writes.dart';
 
 /// The documents with one name in a database.
@@ -23,6 +24,8 @@ import 'package:dox_mongo_driver/src/writes.dart';
 ///   `MongoServerException` with the code 50.
 /// - `comment`: a text for the logs of the server.
 /// - `cancelToken`: stops the command, see [MongoCancelToken].
+/// - `session`: the command belongs to it, eg. to its transaction. See
+///   [MongoSession].
 final class MongoCollection<T> {
   /// For the driver. An app has `MongoDatabase.collection`.
   MongoCollection(this._runner, this.name, this._codec);
@@ -55,6 +58,7 @@ final class MongoCollection<T> {
     Duration? maxTime,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) {
     _notNegative(skip, 'skip');
     _notNegative(limit, 'limit');
@@ -76,15 +80,16 @@ final class MongoCollection<T> {
       int size = batchSize == limit ? limit + 1 : batchSize;
       command.message.writeInt('batchSize', size);
     }
-    return MongoCursor<T>(
-      _runner.server,
-      command,
-      _codec,
-      batchSize: batchSize,
-      limit: limit,
-      comment: comment,
-      token: cancelToken,
-    );
+    return _runner
+        .of(session)
+        .cursor<T>(
+          command,
+          _codec,
+          batchSize: batchSize,
+          limit: limit,
+          comment: comment,
+          token: cancelToken,
+        );
   }
 
   static void _notNegative(int value, String name) {
@@ -107,7 +112,7 @@ final class MongoCollection<T> {
       _codec,
       Concern.read,
       cancelToken,
-    );
+    )..retry = Retry.read;
     _runner.start(command, 'find', name);
     BsonWriter out = command.message;
     Fields.document(out, 'filter', filter);
@@ -130,6 +135,7 @@ final class MongoCollection<T> {
     Duration? maxTime,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) async {
     CursorCommand<T> command = _find(
       filter,
@@ -144,7 +150,7 @@ final class MongoCollection<T> {
       cancelToken: cancelToken,
     );
     command.message.writeBool('singleBatch', true);
-    Batch<T> batch = await _runner.batch(command);
+    Batch<T> batch = await _runner.of(session).batch(command);
     return batch.rows.isEmpty ? null : batch.rows.first;
   }
 
@@ -159,19 +165,22 @@ final class MongoCollection<T> {
     Duration? maxTime,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) {
     _notNegative(batchSize, 'batchSize');
-    return _runner.aggregate<T>(
-      BsonString(name),
-      _codec,
-      pipeline,
-      batchSize: batchSize,
-      hint: hint,
-      collation: collation,
-      maxTime: maxTime,
-      comment: comment,
-      cancelToken: cancelToken,
-    );
+    return _runner
+        .of(session)
+        .aggregate<T>(
+          BsonString(name),
+          _codec,
+          pipeline,
+          batchSize: batchSize,
+          hint: hint,
+          collation: collation,
+          maxTime: maxTime,
+          comment: comment,
+          cancelToken: cancelToken,
+        );
   }
 
   /// How many documents [filter] finds. It looks at each of them, or at an
@@ -186,8 +195,10 @@ final class MongoCollection<T> {
     Duration? maxTime,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) async {
     List<int> rows = await _runner
+        .of(session)
         .aggregate<int>(
           BsonString(name),
           const _CountReader(),
@@ -218,11 +229,12 @@ final class MongoCollection<T> {
     Duration? maxTime,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) async {
     CountCommand command = CountCommand(cancelToken);
     _runner.start(command, 'count', name);
     Fields.options(command.message, null, null, maxTime, comment);
-    return _runner.run(command);
+    return _runner.of(session).run(command);
   }
 
   /// Each value of [field] in the documents that [filter] finds, one time.
@@ -233,13 +245,14 @@ final class MongoCollection<T> {
     Duration? maxTime,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) async {
     DistinctCommand command = DistinctCommand(cancelToken);
     _runner.start(command, 'distinct', name);
     BsonWriter out = command.message..writeString('key', field);
     Fields.document(out, 'query', filter);
     Fields.options(out, null, collation, maxTime, comment);
-    return _runner.run(command);
+    return _runner.of(session).run(command);
   }
 
   // ---- write ----
@@ -253,11 +266,13 @@ final class MongoCollection<T> {
     T document, {
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) async {
     MongoBulkResult result = await _write(
       InsertOne<T>(document),
       comment,
       cancelToken,
+      session,
     );
     return MongoInsertResult(result.insertedIds.first);
   }
@@ -275,12 +290,14 @@ final class MongoCollection<T> {
     bool ordered = true,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) async {
     MongoBulkResult result = await bulkWrite(
       <MongoWrite<T>>[for (T document in documents) InsertOne<T>(document)],
       ordered: ordered,
       comment: comment,
       cancelToken: cancelToken,
+      session: session,
     );
     return MongoInsertManyResult(result.insertedIds);
   }
@@ -296,6 +313,7 @@ final class MongoCollection<T> {
     BsonWritable? collation,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) => _update(
     UpdateOne<T>(
       filter,
@@ -307,6 +325,7 @@ final class MongoCollection<T> {
     ),
     comment,
     cancelToken,
+    session,
   );
 
   /// Changes all documents that [filter] finds. See [UpdateMany] for the
@@ -320,6 +339,7 @@ final class MongoCollection<T> {
     BsonWritable? collation,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) => _update(
     UpdateMany<T>(
       filter,
@@ -331,6 +351,7 @@ final class MongoCollection<T> {
     ),
     comment,
     cancelToken,
+    session,
   );
 
   /// Puts [document] in the place of the first one that [filter] finds. The
@@ -343,6 +364,7 @@ final class MongoCollection<T> {
     BsonWritable? collation,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) => _update(
     ReplaceOne<T>(
       filter,
@@ -353,14 +375,16 @@ final class MongoCollection<T> {
     ),
     comment,
     cancelToken,
+    session,
   );
 
   Future<MongoUpdateResult> _update(
     MongoWrite<T> write,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   ) async {
-    MongoBulkResult result = await _write(write, comment, cancelToken);
+    MongoBulkResult result = await _write(write, comment, cancelToken, session);
     return MongoUpdateResult(
       matchedCount: result.matchedCount,
       modifiedCount: result.modifiedCount,
@@ -375,10 +399,12 @@ final class MongoCollection<T> {
     BsonWritable? collation,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) => _delete(
     DeleteOne<T>(filter, hint: hint, collation: collation),
     comment,
     cancelToken,
+    session,
   );
 
   /// Deletes all documents that [filter] finds.
@@ -388,28 +414,33 @@ final class MongoCollection<T> {
     BsonWritable? collation,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) => _delete(
     DeleteMany<T>(filter, hint: hint, collation: collation),
     comment,
     cancelToken,
+    session,
   );
 
   Future<MongoDeleteResult> _delete(
     MongoWrite<T> write,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   ) async => MongoDeleteResult(
-    (await _write(write, comment, cancelToken)).deletedCount,
+    (await _write(write, comment, cancelToken, session)).deletedCount,
   );
 
   Future<MongoBulkResult> _write(
     MongoWrite<T> write,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   ) => bulkWrite(
     <MongoWrite<T>>[write],
     comment: comment,
     cancelToken: cancelToken,
+    session: session,
   );
 
   /// Runs many [writes] of any kind, in as few commands as possible.
@@ -426,8 +457,9 @@ final class MongoCollection<T> {
     bool ordered = true,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) => Bulk<T>(
-    _runner,
+    _runner.of(session),
     name,
     _codec,
     writes,
@@ -453,6 +485,7 @@ final class MongoCollection<T> {
     Duration? maxTime,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) async {
     ValueCommand<T> command = _modify(filter, cancelToken);
     BsonWriter out = command.message..startDocument('update');
@@ -466,7 +499,7 @@ final class MongoCollection<T> {
     Fields.optionalDocument(out, 'fields', projection);
     Fields.optionalDocument(out, 'sort', sort);
     Fields.options(out, hint, collation, maxTime, comment);
-    return _runner.run(command);
+    return _runner.of(session).run(command);
   }
 
   /// Like [findOneAndUpdate], with a whole new [document].
@@ -482,6 +515,7 @@ final class MongoCollection<T> {
     Duration? maxTime,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) async {
     ValueCommand<T> command = _modify(filter, cancelToken);
     BsonWriter out = command.message..startDocument('update');
@@ -494,7 +528,7 @@ final class MongoCollection<T> {
     Fields.optionalDocument(out, 'fields', projection);
     Fields.optionalDocument(out, 'sort', sort);
     Fields.options(out, hint, collation, maxTime, comment);
-    return _runner.run(command);
+    return _runner.of(session).run(command);
   }
 
   /// Deletes the first document that [filter] finds, and gives it. Null: there
@@ -508,13 +542,14 @@ final class MongoCollection<T> {
     Duration? maxTime,
     String? comment,
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) async {
     ValueCommand<T> command = _modify(filter, cancelToken);
     BsonWriter out = command.message..writeBool('remove', true);
     Fields.optionalDocument(out, 'fields', projection);
     Fields.optionalDocument(out, 'sort', sort);
     Fields.options(out, hint, collation, maxTime, comment);
-    return _runner.run(command);
+    return _runner.of(session).run(command);
   }
 
   ValueCommand<T> _modify(BsonWritable filter, MongoCancelToken? cancelToken) {
@@ -527,45 +562,48 @@ final class MongoCollection<T> {
   // ---- indexes ----
 
   /// Makes [indexes], and gives their names. One that is there already is fine.
-  Future<List<String>> createIndexes(List<MongoIndex> indexes) async {
+  Future<List<String>> createIndexes(
+    List<MongoIndex> indexes, {
+    MongoSession? session,
+  }) async {
     ChangeCommand<void> command = ChangeCommand<void>();
     _runner.start(command, 'createIndexes', name);
     Fields.documents(command.message, 'indexes', indexes);
-    await _runner.change(command);
+    await _runner.of(session).change(command);
     return <String>[for (MongoIndex index in indexes) index.name];
   }
 
   /// The indexes as the server has them, eg.
   /// `{v: 2, key: {email: 1}, name: 'email_1', unique: true}`. Empty when there
   /// is no such collection.
-  Future<List<BsonDocument>> listIndexes() async {
+  Future<List<BsonDocument>> listIndexes({MongoSession? session}) async {
     CursorCommand<BsonDocument> command = CursorCommand<BsonDocument>(
       const BsonDocumentCodec(),
       Concern.none,
       null,
     );
     _runner.start(command, 'listIndexes', name);
-    return _runner.list(command, const BsonDocumentCodec());
+    return _runner.of(session).list(command, const BsonDocumentCodec());
   }
 
   /// Drops the index with the name [index]. `*` is not allowed: it would be all
   /// of them.
-  Future<void> dropIndex(String index) async {
+  Future<void> dropIndex(String index, {MongoSession? session}) async {
     if (index == '*') {
       throw ArgumentError.value(index, 'index', 'Must be the name of one');
     }
     ChangeCommand<void> command = ChangeCommand<void>();
     _runner.start(command, 'dropIndexes', name);
     command.message.writeString('index', index);
-    await _runner.change(command);
+    await _runner.of(session).change(command);
   }
 
   /// Drops the collection, with its documents and indexes. It is no error when
   /// there is none.
-  Future<void> drop() async {
+  Future<void> drop({MongoSession? session}) async {
     ChangeCommand<void> command = ChangeCommand<void>();
     _runner.start(command, 'drop', name);
-    await _runner.change(command, ignoreMissing: true);
+    await _runner.of(session).change(command, ignoreMissing: true);
   }
 }
 

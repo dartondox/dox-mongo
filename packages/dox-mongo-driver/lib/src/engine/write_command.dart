@@ -16,6 +16,7 @@ import 'package:dox_mongo_driver/src/writes.dart';
 final class WriteCommand extends FieldsCommand<WriteCommand> {
   WriteCommand(this.writes, this._limits, MongoCancelToken? token)
     : super(Concern.write, token) {
+    retry = Retry.write;
     _section = OpMsg.startDocuments(message, writes.documents);
   }
 
@@ -52,6 +53,7 @@ final class WriteCommand extends FieldsCommand<WriteCommand> {
       return false;
     }
     if (id != null) ids.add(id);
+    if (write.isMany) retry = Retry.none;
     count++;
     return true;
   }
@@ -116,6 +118,27 @@ final class WriteCommand extends FieldsCommand<WriteCommand> {
 
   @override
   WriteCommand get result => this;
+
+  /// The write is done on one server, and can get lost there.
+  @override
+  MongoException? get problem => concernError == null
+      ? null
+      : MongoWriteException(
+          errors: const <MongoWriteError>[],
+          concernError: concernError,
+          result: const MongoBulkResult(),
+          labels: labels,
+        );
+
+  @override
+  void reset() {
+    super.reset();
+    matched = 0;
+    modified = 0;
+    upserts = const <MongoUpsert>[];
+    errors = const <MongoWriteError>[];
+    concernError = null;
+  }
 
   @override
   void take(int field, BsonReader reader) {
