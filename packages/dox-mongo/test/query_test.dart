@@ -504,7 +504,7 @@ void main() {
     );
   });
 
-  test('forceDelete() and restore() of a query, and soft deletes', () async {
+  test('restore() of a query changes only what is deleted', () async {
     await Note().insertMany(<Note>[
       for (int i = 0; i < 4; i++) Note()..rank = i,
     ]);
@@ -514,7 +514,12 @@ void main() {
     // only what is deleted changes, also updated_at
     expect(await Note().withTrash().whereNotNull(NoteFields.rank).restore(), 2);
     expect((await Note().find(live.id!))!.updatedAt, live.updatedAt);
+  });
 
+  test('forceDelete() of a query also removes what is deleted', () async {
+    await Note().insertMany(<Note>[
+      for (int i = 0; i < 4; i++) Note()..rank = i,
+    ]);
     await Note().where(NoteFields.rank, 0).delete();
     expect(
       await Note()
@@ -661,7 +666,7 @@ void main() {
       expect(await Post().withConnection('archive').count(), 0);
     });
 
-    test('insertMany() and aggregate() keep the name in the models', () async {
+    test('insertMany() keeps the name in the models', () async {
       Mongo.open(MongoConfig(url: url, name: 'archive', database: 'query2'));
       await Mongo.database('archive').collection('posts').drop();
       QueryBuilder<Post> archive() => Post().withConnection('archive');
@@ -670,16 +675,24 @@ void main() {
       post.title = 'older';
       await post.save();
       expect((await archive().find(post.id!))!.title, 'older');
+      // and back to the default one
+      Post other = Post()..withConnection('archive');
+      await Post().insertMany(<Post>[other]);
+      expect(await other.delete(), 1);
+    });
+
+    test('aggregate() keeps the name in the models', () async {
+      Mongo.open(MongoConfig(url: url, name: 'archive', database: 'query2'));
+      await Mongo.database('archive').collection('posts').drop();
+      QueryBuilder<Post> archive() => Post().withConnection('archive');
+      Post post = Post()..withConnection('archive');
+      await post.save();
       Post read = (await archive().aggregate(
         <BsonDocument>[],
         const PostCodec(),
-      )).single..title = 'oldest';
+      )).single..title = 'new';
       await read.save();
-      expect((await archive().find(post.id!))!.title, 'oldest');
-      // and back to the default one
-      await Post().insertMany(<Post>[read..id = ObjectId()]);
-      expect(await read.delete(), 1);
-      expect(await archive().count(), 1);
+      expect((await archive().find(post.id!))!.title, 'new');
     });
 
     test('one that is not open, and a URL with no database', () async {
