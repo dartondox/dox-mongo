@@ -153,6 +153,61 @@ void main() {
     });
   });
 
+  for (String name in <String>['commitTransaction', 'abortTransaction']) {
+    test('a command is refused until the end of $name', () async {
+      Completer<void> asked = Completer<void>();
+      Completer<void> go = Completer<void>();
+      FakeMember member = FakeMember(
+        answer: (FakePeer peer, FakeCommand command) {
+          if (command.name != name || asked.isCompleted) return null;
+          asked.complete();
+          go.future
+              .then(
+                (_) => peer.socket.add(
+                  FakeMongo.reply(command.id, Doc('{"ok":1.0}')),
+                ),
+              )
+              .ignore();
+          return const <int>[];
+        },
+      );
+      await member.start();
+      MongoClient client = member.open();
+      MongoCollection<BsonDocument> rows = client.database('a').collection('b');
+      MongoSession session = client.startSession()..startTransaction();
+      await rows.insertOne(Doc('{"_id":1}'), session: session);
+      bool isCommit = name == 'commitTransaction';
+      Future<void> end = isCommit
+          ? session.commitTransaction()
+          : session.abortTransaction();
+      await asked.future;
+      Matcher isEarly = throwsA(
+        isA<MongoException>().having(
+          (MongoException e) => e.message,
+          'message',
+          contains('not over yet'),
+        ),
+      );
+      await expectLater(
+        rows.insertOne(Doc('{"_id":2}'), session: session),
+        isEarly,
+      );
+      await expectLater(
+        rows.find(BsonDocument(), session: session).toList(),
+        isEarly,
+      );
+      expect(session.startTransaction, isEarly);
+      go.complete();
+      await end;
+      // it is still the same transaction
+      if (isCommit) await session.commitTransaction();
+      expect(member.named(name), hasLength(isCommit ? 2 : 1));
+      await rows.insertOne(Doc('{"_id":3}'), session: session);
+      expect(member.named('insert'), hasLength(2));
+      expect(member.named('insert').last['autocommit'], isNull);
+    });
+  }
+
   test('a session works on a hidden member', () async {
     late FakeMember member;
     member = FakeMember(

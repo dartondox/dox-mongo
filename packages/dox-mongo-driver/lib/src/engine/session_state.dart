@@ -143,6 +143,7 @@ final class SessionState {
     if (isInTransaction) {
       throw const MongoException('Transaction already in progress');
     }
+    _mustNotEnd();
     if ((writeConcern ?? cluster.writeConcern)?.nodes == 0) {
       throw const MongoException(
         'transactions do not support unacknowledged write concerns',
@@ -218,7 +219,19 @@ final class SessionState {
     }
   }
 
-  Future<void> _end(String name, Duration? maxTime) {
+  /// The commits and aborts that have no answer yet.
+  int _ending = 0;
+
+  /// Another command now would be outside of the transaction, and a retry of the
+  /// commit would not know any more what it is.
+  void _mustNotEnd() {
+    if (_ending == 0) return;
+    throw const MongoException(
+      'the transaction is not over yet: wait for its commit or abort',
+    );
+  }
+
+  Future<void> _end(String name, Duration? maxTime) async {
     ChangeCommand<void> command = ChangeCommand<void>(null, Concern.none)
       ..session = this
       ..transaction = _number
@@ -231,13 +244,19 @@ final class SessionState {
         (maxTime.inMicroseconds + 999) ~/ 1000,
       );
     }
-    return cluster.run(command);
+    _ending++;
+    try {
+      await cluster.run(command);
+    } finally {
+      _ending--;
+    }
   }
 
   /// The number of the transaction for a command that the app calls now. Null:
   /// there is none, and the command comes after the last one.
   int? enter() {
     if (isInTransaction) return _number;
+    _mustNotEnd();
     step = TransactionStep.none;
     return null;
   }
