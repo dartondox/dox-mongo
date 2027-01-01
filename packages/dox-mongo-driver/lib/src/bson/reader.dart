@@ -3,11 +3,16 @@ part of 'bson.dart';
 /// The names that [BsonReader.nextField] looks for. Make it one time for a
 /// class, in a static field: then a name is compared as bytes, with no text.
 final class BsonFields {
+  /// A name with a zero byte is an [ArgumentError]: no field can have it.
   BsonFields(List<String> names)
-    : _names = <Uint8List>[
-        for (String name in names)
-          Uint8List.fromList(<int>[...utf8.encode(name), 0]),
-      ];
+    : _names = <Uint8List>[for (String name in names) _bytesOf(name)];
+
+  static Uint8List _bytesOf(String name) {
+    if (name.contains('\u0000')) {
+      throw ArgumentError.value(name, 'names', 'Must have no zero byte');
+    }
+    return Uint8List.fromList(<int>[...utf8.encode(name), 0]);
+  }
 
   /// What [BsonReader.nextField] gives for a name that is not in the list,
   /// and at the end of the document.
@@ -39,6 +44,12 @@ final class BsonFields {
 /// It starts in the document. A value that you do not read is skipped by the
 /// next [next]. Bad data is a [BsonException], and so is a value of another
 /// type: the text has the name of the field.
+///
+/// You can go on after an error in a value (a wrong type, text that is not
+/// UTF-8, an error in a document that [readValue] reads): [next] goes to the
+/// field after it. After a wrong length or an unknown type nobody knows where
+/// the next field is: then [next] throws the same error each time. (A wrong
+/// length that ends at a zero byte by chance looks like a right one.)
 final class BsonReader {
   /// For the document that starts at [start]. It can end before [end].
   BsonReader(Uint8List bytes, {int start = 0, int? end})
@@ -46,7 +57,8 @@ final class BsonReader {
       _data = ByteData.sublistView(bytes),
       _at = start,
       _end = RangeError.checkValidRange(start, end, bytes.length) {
-    _end = _documentEnd();
+    // no name yet: the zero at the end is the empty text
+    _nameAt = _end = _documentEnd();
     _at += 4;
   }
 
@@ -60,14 +72,16 @@ final class BsonReader {
 
   /// The type of the field that was not read yet. 0: there is none.
   int _type = 0;
+
+  /// Where the name of this field starts. It ends with a zero.
   int _nameAt = 0;
-  int _nameEnd = 0;
 
   /// The place in [BsonFields] after the last name: documents of a collection
   /// mostly have their fields in the same order.
   int _expected = 0;
 
-  /// The [_end] and the [_expected] of each document around this one.
+  /// The [_end], the [_expected] and the [_nameAt] of each document around
+  /// this one.
   final List<int> _outer = <int>[];
 
   /// Goes to the next field of this document, or the next item of this array.
@@ -116,12 +130,13 @@ final class BsonReader {
     int end = _end;
     for (int at = _at; at < end; at++) {
       if (bytes[at] == 0) {
-        _nameEnd = at;
         _at = at + 1;
         return;
       }
     }
+    // back to its type: the next call ends here again
     _type = 0;
+    _at--;
     throw const BsonException('The BSON ends in the name of a field');
   }
 
@@ -134,13 +149,23 @@ final class BsonReader {
     for (int i = 0; i < n; i++) {
       if (bytes[at + i] != name[i]) return false;
     }
-    _nameEnd = at + n - 1;
     _at = at + n;
     return true;
   }
 
-  /// The name of this field. An item of an array has its index here.
+  /// The name of this field, also after its value was read or after [end].
+  /// Empty before the first [next]. An item of an array has its index here.
   String get name => _textOf(_nameAt, _nameEnd);
+
+  /// There is always a zero: at the end of the document.
+  int get _nameEnd {
+    Uint8List bytes = _bytes;
+    int at = _nameAt;
+    while (bytes[at] != 0) {
+      at++;
+    }
+    return at;
+  }
 
   /// The name for the text of an error, also when it is bad.
   String get _label =>
@@ -162,21 +187,21 @@ final class BsonReader {
       case 0x01 || 0x09 || 0x11 || 0x12:
         _take(8);
       case 0x02 || 0x0D || 0x0E:
-        _take(4 + _length(1));
+        _take(_textLength() + 4);
       case 0x03 || 0x04:
-        _take(_length(5));
+        _at = _documentEnd() + 1;
       case 0x05:
-        _take(5 + _length(0));
+        _take(5 + _binaryLength());
       case 0x07:
         _take(12);
       case 0x08:
         _take(1);
       case 0x0B:
-        _zeroText();
-        _zeroText();
+        _at = _afterZero(_afterZero(_at));
       case 0x0C:
-        _take(16 + _length(1));
+        _take(16 + _textLength());
       case 0x0F:
+        _scopeStart();
         _take(_length(14));
       case 0x10:
         _take(4);
@@ -196,7 +221,7 @@ final class BsonReader {
   /// and that must not hide the error.
   String readBrokenString() {
     if (_type != 0x02) throw _wrong('a string');
-    int length = _length(1);
+    int length = _textLength();
     int at = _take(4 + length) + 4;
     return sdk.utf8.decode(
       Uint8List.sublistView(_bytes, at, at + length - 1),
@@ -220,7 +245,7 @@ final class BsonReader {
     throw _wrong('an int');
   }
 
-  /// Also reads an int.
+  /// Also reads an int. One over 2^53 becomes the nearest double.
   double readDouble() {
     if (_type == 0x01) return _data.getFloat64(_take(8), Endian.little);
     if (_type == 0x10 || _type == 0x12) return readInt().toDouble();
@@ -276,9 +301,11 @@ final class BsonReader {
   /// This document with all its values.
   BsonDocument readDocument() {
     startDocument();
-    BsonDocument document = _rest();
-    end();
-    return document;
+    try {
+      return _rest();
+    } finally {
+      end();
+    }
   }
 
   /// The fields that are left in this document.
@@ -292,12 +319,15 @@ final class BsonReader {
 
   BsonArray readArray() {
     startArray();
-    BsonArray array = BsonArray();
-    while (next()) {
-      array.values.add(readValue());
+    try {
+      BsonArray array = BsonArray();
+      while (next()) {
+        array.values.add(readValue());
+      }
+      return array;
+    } finally {
+      end();
     }
-    end();
-    return array;
   }
 
   /// The value, whatever its type is.
@@ -328,13 +358,18 @@ final class BsonReader {
         _type = 0;
         return const BsonNull();
       case BsonType.regex:
-        String pattern = _zeroText();
-        String options = _zeroText();
-        _type = 0;
-        return BsonRegex(pattern, options);
+        int start = _at;
+        // over all of it first: an error in a text leaves the reader after it
+        skip();
+        int middle = _afterZero(start);
+        return BsonRegex(_textOf(start, middle - 1), _textOf(middle, _at - 1));
       case BsonType.dbPointer:
-        String namespace = _text();
-        return BsonDbPointer(namespace, _id());
+        int length = _textLength();
+        int start = _take(16 + length) + 4;
+        return BsonDbPointer(
+          _textOf(start, start + length - 1),
+          _idAt(start + length),
+        );
       case BsonType.code:
         return BsonCode(_text());
       case BsonType.symbol:
@@ -371,13 +406,14 @@ final class BsonReader {
   }
 
   void _enter() {
-    if (_outer.length >= 2 * (_maxDepth - 1)) {
+    if (_outer.length >= 3 * (_maxDepth - 1)) {
       throw const BsonException('The BSON has more than $_maxDepth levels');
     }
     int end = _documentEnd();
     _outer
       ..add(_end)
-      ..add(_expected);
+      ..add(_expected)
+      ..add(_nameAt);
     _end = end;
     _expected = 0;
     _at += 4;
@@ -389,6 +425,7 @@ final class BsonReader {
     if (_outer.isEmpty) throw StateError('This is the outer document');
     _at = _end + 1;
     _type = 0;
+    _nameAt = _outer.removeLast();
     _expected = _outer.removeLast();
     _end = _outer.removeLast();
   }
@@ -399,7 +436,10 @@ final class BsonReader {
     if (length > _end - _at) throw _cutOff();
     int end = _at + length - 1;
     if (_bytes[end] != 0) {
-      throw const BsonException('The BSON has a document with a wrong length');
+      // the outer document has no name
+      throw _type == 0
+          ? const BsonException('The document has a wrong length')
+          : _wrongLength();
     }
     return end;
   }
@@ -425,60 +465,95 @@ final class BsonReader {
     return at;
   }
 
+  /// The length of the text at [_at], with its zero. All is checked before the
+  /// reader moves, so that a wrong length stays an error.
+  @pragma('vm:prefer-inline')
+  int _textLength() {
+    int length = _length(1);
+    int last = _at + 3 + length;
+    if (last >= _end) throw _cutOff();
+    if (_bytes[last] != 0) throw _wrongLength();
+    return length;
+  }
+
   /// A text with its length before, and a zero after that is not in it.
   String _text() {
-    int length = _length(1);
+    int length = _textLength();
     int at = _take(4 + length) + 4;
-    int end = at + length - 1;
-    if (_bytes[end] != 0) {
-      throw BsonException('The text "$_label" has a wrong length');
+    return _textOf(at, at + length - 1);
+  }
+
+  /// The place after the next zero from [at] on.
+  int _afterZero(int at) {
+    int zero = _bytes.indexOf(0, at);
+    if (zero < 0 || zero >= _end) throw _cutOff();
+    return zero + 1;
+  }
+
+  ObjectId _id() => _idAt(_take(12));
+
+  ObjectId _idAt(int at) =>
+      ObjectId._(_data.getInt64(at), _data.getUint32(at + 8));
+
+  /// The length of the binary at [_at]. The old subtype 2 has its length two
+  /// times.
+  int _binaryLength() {
+    int length = _length(0);
+    if (5 + length > _end - _at) throw _cutOff();
+    if (_bytes[_at + 4] == 2 &&
+        (length < 4 || _data.getInt32(_at + 5, Endian.little) != length - 4)) {
+      throw _wrongLength();
     }
-    return _textOf(at, end);
-  }
-
-  /// A text with only a zero after it.
-  String _zeroText() {
-    int at = _at;
-    int end = _bytes.indexOf(0, at);
-    if (end < 0 || end >= _end) throw _cutOff();
-    _at = end + 1;
-    return _textOf(at, end);
-  }
-
-  ObjectId _id() {
-    int at = _take(12);
-    return ObjectId._(_data.getInt64(at), _data.getUint32(at + 8));
+    return length;
   }
 
   BsonBinary _binary() {
     if (_type != 0x05) throw _wrong('binary');
-    int length = _length(0);
-    int at = _take(5 + length) + 4;
-    int end = at + 1 + length;
-    int subtype = _bytes[at++];
-    if (subtype == 2) {
-      // the old subtype has its length two times
-      if (length < 4 || _data.getInt32(at, Endian.little) != length - 4) {
-        throw BsonException('The binary "$_label" has a wrong length');
-      }
-      at += 4;
+    int length = _binaryLength();
+    int at = _take(5 + length) + 5;
+    int subtype = _bytes[at - 1];
+    return BsonBinary(
+      _bytes.sublist(subtype == 2 ? at + 4 : at, at + length),
+      subtype: subtype,
+    );
+  }
+
+  /// Where the scope of the code at [_at] starts. Its three lengths must fit to
+  /// each other.
+  int _scopeStart() {
+    int at = _at;
+    int length = _length(14);
+    if (length > _end - at) throw _cutOff();
+    // the lengths of the value and the text, and the smallest scope: 13 bytes
+    int text = _data.getInt32(at + 4, Endian.little);
+    if (text < 1 || text > length - 13) throw _wrongLength();
+    int scope = at + 8 + text;
+    if (_bytes[scope - 1] != 0 ||
+        _data.getInt32(scope, Endian.little) != length - 8 - text ||
+        _bytes[at + length - 1] != 0) {
+      throw _wrongLength();
     }
-    return BsonBinary(_bytes.sublist(at, end), subtype: subtype);
+    return scope;
   }
 
   BsonCodeWithScope _codeWithScope() {
-    int length = _length(14);
-    if (length > _end - _at) throw _cutOff();
-    int end = _at + length;
-    _at += 4;
-    String code = _text();
-    _enter();
-    if (_end + 1 != end) {
-      throw const BsonException('The BSON has code with a wrong length');
+    int scope = _scopeStart();
+    int start = _take(_length(14));
+    int after = _at;
+    try {
+      String code = _textOf(start + 8, scope - 1);
+      _at = scope;
+      _enter();
+      try {
+        return BsonCodeWithScope(code, _rest());
+      } finally {
+        end();
+      }
+    } finally {
+      // an error leaves the reader after the value
+      _at = after;
+      _type = 0;
     }
-    BsonDocument scope = _rest();
-    this.end();
-    return BsonCodeWithScope(code, scope);
   }
 
   /// From this length, dox_convert is faster with UTF-8 than the SDK, and then
@@ -521,6 +596,9 @@ final class BsonReader {
   }
 
   BsonException _wrong(String want) => _wrongType(_label, type, want);
+
+  BsonException _wrongLength() =>
+      BsonException('The field "$_label" has a wrong length');
 
   static BsonException _cutOff() =>
       const BsonException('The BSON is cut off, or has a wrong length');

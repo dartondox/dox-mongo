@@ -9,6 +9,8 @@ import 'package:dox_mongo_driver/bson.dart';
 /// - Only a [BsonException] may come, and no input may hang.
 /// - What [BsonDocument] reads, it must write, and read again with the same
 ///   bytes. The reader must also go over it without reading the values.
+/// - A reader that skips the values and one that reads them, and goes on after
+///   an error, must find the same fields and the same last error.
 /// - The Extended JSON of it must be JSON that the parser reads or refuses.
 ///
 /// Run: `dart run --enable-vm-service=0 --no-pause-isolates-on-exit
@@ -43,6 +45,11 @@ abstract final class BsonTarget {
   static bool _isClean(Object error) => error is BsonException;
 
   static void _check(Uint8List input) {
+    String skipped = _trace(BsonReader(input), false);
+    String read = _trace(BsonReader(input), true);
+    if (skipped != read) {
+      throw StateError('other fields when it skips:\n$skipped\n$read');
+    }
     _walk(BsonReader(input));
     BsonDocument document = BsonDocument.fromBytes(input);
     Uint8List bytes = document.toBytes();
@@ -64,6 +71,37 @@ abstract final class BsonTarget {
         // a field can have a name like $oid
       }
     }
+  }
+
+  /// All fields, and the error that ends them. It must come again.
+  static String _trace(BsonReader reader, bool read) {
+    StringBuffer trace = StringBuffer();
+    while (true) {
+      String? error = _next(reader, trace);
+      if (error != null) {
+        if (_next(reader, trace) != error) {
+          throw StateError('another answer after the error: $error');
+        }
+        return '$trace$error';
+      }
+      if (!read) continue;
+      try {
+        reader.readValue();
+      } on BsonException {
+        // the next field shows where the reader is
+      }
+    }
+  }
+
+  /// Adds the next field to [trace]. Gives the error, or `end`.
+  static String? _next(BsonReader reader, StringBuffer trace) {
+    try {
+      if (!reader.next()) return 'end';
+    } on BsonException catch (error) {
+      return error.message;
+    }
+    trace.write('${reader.type.name},');
+    return null;
   }
 
   /// Like the code of a model: it takes names from a list, and skips most of

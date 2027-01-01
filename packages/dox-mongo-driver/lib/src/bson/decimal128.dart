@@ -12,7 +12,9 @@ final class Decimal128 extends BsonValue {
   /// A number that does not fit exactly is a [FormatException], as is other
   /// text.
   factory Decimal128.parse(String text) {
-    RegExpMatch? match = _form.firstMatch(text);
+    RegExpMatch? match = text.length > _longestNumber
+        ? null
+        : _form.firstMatch(text);
     if (match == null) {
       throw const BsonException('The text is not a decimal number');
     }

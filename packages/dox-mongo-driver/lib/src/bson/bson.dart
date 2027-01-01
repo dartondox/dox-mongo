@@ -93,6 +93,11 @@ DateTime? _timeOf(int millis) =>
     ? DateTime.fromMillisecondsSinceEpoch(millis, isUtc: true)
     : null;
 
+/// The longest text of a number. The longest one that a [Decimal128] can have
+/// has about 6200 digits. Millions of digits would use up the stack in a
+/// [RegExp].
+const int _longestNumber = 10000;
+
 /// A zero byte ends a name and a regex in BSON. One inside would end it early,
 /// and the rest would be read as other fields.
 void _checkNoZero(String text, String what) {

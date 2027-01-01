@@ -18,7 +18,9 @@ part of 'bson.dart';
 /// header of a message: see [out], [len], [ensure] and [bytes]. An error in
 /// the middle leaves half of a document: call [clear] then.
 final class BsonWriter extends OutBuffer {
-  BsonWriter([super.size]);
+  /// With room for [size] bytes at the start.
+  // the buffer grows by doubling, so it can not start with 0
+  BsonWriter([int size = 1 << 14]) : super(max(size, 1));
 
   /// Outside of a document, and in a document. In an array: the next index.
   static const int _outside = -2;
@@ -98,6 +100,7 @@ final class BsonWriter extends OutBuffer {
     len += 8;
   }
 
+  /// Half of a surrogate pair becomes U+FFFD.
   void writeString(String? name, String value) {
     _field(0x02, name, 0);
     _text(value);
@@ -129,7 +132,9 @@ final class BsonWriter extends OutBuffer {
     _id(value);
   }
 
+  /// A [subtype] that is not from 0 to 255 is a [BsonException].
   void writeBinary(String? name, Uint8List value, {int subtype = 0}) {
+    _checkSubtype(subtype);
     _field(0x05, name, 9);
     // the old subtype 2 has its length two times
     bool old = subtype == 2;

@@ -11,6 +11,12 @@ part of 'bson.dart';
 /// A getter like [getInt] throws a [BsonException] when the field is missing
 /// or has another type. [getIntOrNull] gives null for a field that is missing
 /// or null, and still throws for another type.
+///
+/// Bytes can have a name two times. All fields stay, and a getter gives the
+/// first one.
+///
+/// `==` is true only for the same object. To compare the content, compare
+/// [toBytes].
 final class BsonDocument extends BsonValue implements BsonWritable {
   /// With the [fields], eg. `<(String, BsonValue)>[('a', BsonInt32(1))]`.
   BsonDocument([List<(String, BsonValue)> fields = const <Never>[]])
@@ -51,8 +57,7 @@ final class BsonDocument extends BsonValue implements BsonWritable {
 
   bool contains(String name) => _names.contains(name);
 
-  /// The value of [name], or null when it is missing. Bytes can have a name
-  /// two times: then it is the first one.
+  /// The value of [name], or null when it is missing.
   BsonValue? operator [](String name) {
     int at = _names.indexOf(name);
     return at < 0 ? null : _values[at];
@@ -108,7 +113,7 @@ final class BsonDocument extends BsonValue implements BsonWritable {
     BsonValue? other => _nothing(name, other, 'an int'),
   };
 
-  /// Also reads an int.
+  /// Also reads an int. One over 2^53 becomes the nearest double.
   double getDouble(String name) => getDoubleOrNull(name) ?? _missing(name);
   double? getDoubleOrNull(String name) => switch (this[name]) {
     BsonDouble(:double value) => value,
@@ -199,6 +204,8 @@ final class BsonDocument extends BsonValue implements BsonWritable {
 }
 
 /// Values in their order.
+///
+/// `==` is true only for the same object, as for a [BsonDocument].
 final class BsonArray extends BsonValue {
   BsonArray([List<BsonValue> values = const <Never>[]])
     : values = <BsonValue>[...values],
