@@ -93,10 +93,14 @@ void main() {
   });
 
   test('a name that is not there has no records', () async {
-    expect(
-      await lookup.srv('_mongodb._tcp.test4.test.build.10gen.cc'),
-      isEmpty,
-    );
+    // no such name. Windows first gave a timeout here.
+    for (String name in <String>['test4', 'nope-1', 'nope-2']) {
+      expect(
+        await lookup.srv('_mongodb._tcp.$name.test.build.10gen.cc'),
+        isEmpty,
+      );
+    }
+    // the name has other records
     expect(await lookup.txt('test1.test.build.10gen.cc'), isEmpty);
   });
 
