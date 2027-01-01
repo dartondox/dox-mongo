@@ -54,12 +54,24 @@ const OpenApiRegistry openApiRegistry = OpenApiRegistry(
         200: ResponseDoc(description: 'Successful response'),
       },
     ),
+    OpenApiOperation(
+      controller: 'AccountController',
+      method: 'transfer',
+      argumentTypes: <String>['DoxRequest', 'TransferDto'],
+      summary: 'Moves 1 from an account to another one.',
+      tags: <String>['Account'],
+      schema: <String, dynamic>{'\$ref': '#/components/schemas/TransferDto'},
+      responses: <int, ResponseDoc>{
+        200: ResponseDoc(description: 'Successful response'),
+      },
+    ),
   ],
   routes: <OpenApiRouteBinding>[
     OpenApiRouteBinding('GET', '/posts', 'PostController.index'),
     OpenApiRouteBinding('GET', '/titles', 'PostController.titles'),
     OpenApiRouteBinding('GET', '/posts/{post}', 'PostController.show'),
     OpenApiRouteBinding('POST', '/posts', 'PostController.store'),
+    OpenApiRouteBinding('POST', '/transfers', 'AccountController.transfer'),
   ],
   schemas: <String, Map<String, dynamic>>{
     'CreatePostDto': <String, dynamic>{
@@ -72,6 +84,16 @@ const OpenApiRegistry openApiRegistry = OpenApiRegistry(
         },
       },
       'required': <dynamic>['title'],
+    },
+    'TransferDto': <String, dynamic>{
+      'type': 'object',
+      'title': 'TransferDto',
+      'properties': <String, dynamic>{
+        'code': <String, dynamic>{'type': 'string'},
+        'from': <String, dynamic>{'type': 'string'},
+        'to': <String, dynamic>{'type': 'string'},
+      },
+      'required': <dynamic>['code', 'from', 'to'],
     },
   },
 );
