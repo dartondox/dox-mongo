@@ -8,3 +8,4 @@ workspace:
   - packages/dox-mongo-driver
   - packages/dox-mongo
   - packages/dox-mongo-builder
+  - packages/test-app

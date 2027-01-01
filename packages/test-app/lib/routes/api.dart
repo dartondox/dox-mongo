@@ -1,0 +1,15 @@
+import 'package:dox_core/dox_core.dart';
+import 'package:dox_mongo_test_app/app/post.controller.dart';
+import 'package:dox_mongo_test_app/app/post.dart';
+
+class ApiRouter extends Router {
+  @override
+  void register() {
+    Route.bind<Post>('post', _post);
+    Route.get<PostController>('/posts', (PostController c) => c.index);
+    Route.get<PostController>('/posts/{post}', (PostController c) => c.show);
+    Route.post<PostController>('/posts', (PostController c) => c.store);
+  }
+
+  static Future<Post?> _post(String id) => Post().findByHex(id);
+}
