@@ -159,7 +159,10 @@ final class MongoUrl {
     return <MongoHost>[MongoHost(name)];
   }
 
-  static final RegExp _badInName = RegExp(r'[\x00-\x20\x7f"<>\\^`{|}\[\]@#%]');
+  /// Also `&`, `;` and `=`: options with no `/?`, and `tls=true` would be lost.
+  static final RegExp _badInName = RegExp(
+    r'[\x00-\x20\x7f"<>\\^`{|}\[\]@#%&;=]',
+  );
 
   /// [number]: its place in the list, from 1.
   static MongoHost _host(String text, int number) {

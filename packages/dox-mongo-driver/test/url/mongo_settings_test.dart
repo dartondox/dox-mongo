@@ -217,6 +217,35 @@ void main() {
     expect(settings.replicaSet, 'a?b;c');
   });
 
+  test('options on the last host are an error, not a lost tls=true', () {
+    for (String hosts in <String>[
+      'a,b&tls=true',
+      'a:27017,b&tls=true',
+      'a,b;tls=true',
+      'a,tls=true',
+      'a,b%26tls=true',
+    ]) {
+      expect(_error('mongodb://u:p@$hosts'), contains('not a valid name'));
+      expect(() => _read('mongodb+srv://$hosts'), throwsA(anything));
+    }
+    expect(() => _read('mongodb+srv://a.b.com&tls=true'), throwsA(anything));
+  });
+
+  test('tls= in the value of another option is an error', () {
+    for (String option in <String>[
+      'appName=x,tls=true',
+      'w=majority tls=true',
+      'w=majority%26tls=true',
+      'authSource=admin/SSL=true',
+      'replicaSet=rs0|tls=true',
+      'foo=tls=true',
+    ]) {
+      expect(_error('mongodb://h/?$option'), contains('"tls="'));
+    }
+    expect(_read('mongodb://h/?appName=tls%3Dx').appName, 'tls=x');
+    expect(_read('mongodb://u:p@h/?appName=@acct@&w=1').appName, '@acct@');
+  });
+
   test('a password with "?" and "=" does not go to another host', () {
     for (String url in <String>[
       'mongodb://admin:2024?x=1@db.example.com/shop',
