@@ -46,7 +46,13 @@ Future<int> _connections() async {
       ),
       BsonDocument()..setDocument(
         r'$match',
-        BsonDocument()..setString('appName', 'models'),
+        BsonDocument()
+          ..setString('appName', 'models')
+          // the driver asks with one more connection how the server is
+          ..setDocument(
+            'command.hello',
+            BsonDocument()..setBool(r'$exists', false),
+          ),
       ),
     ],
   ).toList();
