@@ -25,6 +25,10 @@ final class UrlOptions {
 
   static final RegExp _delimiters = RegExp('[?;]');
 
+  /// `w=1,tls=true`: with a wrong character between two options the connection
+  /// would go out as plain text.
+  static final RegExp _lostTls = RegExp('(tls|ssl)=', caseSensitive: false);
+
   /// What was ignored, and why.
   final List<String> warnings = <String>[];
 
@@ -122,6 +126,12 @@ final class UrlOptions {
       );
     } else if (_unsupportedNames.containsKey(key)) {
       warnings.add('the option $name is not supported');
+    }
+    if (pair.contains(_lostTls, at + 1)) {
+      throw MongoException(
+        'the value of the option ${name ?? 'at offset $offset'} has "tls=" or '
+        '"ssl=" in it. Put a "&" between two options, or percent-encode the "="',
+      );
     }
     String? value = Percent.decode(pair.substring(at + 1));
     if (value == null) {
