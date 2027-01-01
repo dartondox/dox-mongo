@@ -7,7 +7,7 @@ name: Release
 
 on:
   push:
-    tags: ['dox_mongo-v*', 'dox_mongo_builder-v*', 'dox_mongo_driver-v*']
+    tags: ['dox_mongo-v*', 'dox_mongo_builder-v*', 'dox_mongo_cache-v*', 'dox_mongo_driver-v*']
 
 permissions:
   contents: read
