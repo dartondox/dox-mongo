@@ -14,8 +14,8 @@ import 'package:dox_mongo_driver/src/url/concerns.dart';
 ///
 /// - Before the command starts: it does not run.
 /// - While it runs: its future (or cursor) fails with a
-///   [MongoCancelledException]. Its connection closes, and the server stops a
-///   read then. A write can still be done.
+///   [MongoCancelledException]. Its connection closes, and the server then
+///   stops a read. A write goes on to its end there.
 /// - After it ended: nothing happens, you keep its result.
 ///
 /// One token can stop many commands. Use it in the isolate that made it.
