@@ -11,7 +11,7 @@ part of 'bson.dart';
 /// A getter like [getInt] throws a [BsonException] when the field is missing
 /// or has another type. [getIntOrNull] gives null for a field that is missing
 /// or null, and still throws for another type.
-final class BsonDocument extends BsonValue {
+final class BsonDocument extends BsonValue implements BsonWritable {
   /// With the [fields], eg. `<(String, BsonValue)>[('a', BsonInt32(1))]`.
   BsonDocument([List<(String, BsonValue)> fields = const <Never>[]])
     : super._() {
@@ -173,6 +173,13 @@ final class BsonDocument extends BsonValue {
       return null;
     }
     throw _wrongType(name, value.type, want);
+  }
+
+  @override
+  void writeFields(BsonWriter writer) {
+    for (int i = 0; i < _names.length; i++) {
+      writer.writeValue(_names[i], _values[i]);
+    }
   }
 
   /// The BSON bytes.

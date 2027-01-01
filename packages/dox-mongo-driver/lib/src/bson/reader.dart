@@ -191,6 +191,19 @@ final class BsonReader {
     return _text();
   }
 
+  /// Like [readString], but a character that is not valid becomes U+FFFD. For
+  /// the text of an error: the server can cut it in the middle of a character,
+  /// and that must not hide the error.
+  String readBrokenString() {
+    if (_type != 0x02) throw _wrong('a string');
+    int length = _length(1);
+    int at = _take(4 + length) + 4;
+    return sdk.utf8.decode(
+      Uint8List.sublistView(_bytes, at, at + length - 1),
+      allowMalformed: true,
+    );
+  }
+
   /// Also reads a double with no fraction: the server makes doubles of ints in
   /// some sums.
   int readInt() {

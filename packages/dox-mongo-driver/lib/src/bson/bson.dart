@@ -10,6 +10,7 @@ import 'package:dox_convert/dox_convert.dart';
 import 'package:dox_convert/utf8_into.dart';
 import 'package:dox_io/pool.dart' show OutBuffer;
 
+part 'codec.dart';
 part 'decimal128.dart';
 part 'document.dart';
 part 'extended_json.dart';
