@@ -81,8 +81,9 @@ final class MongoSettings {
   /// said it, so DNS still can.
   final bool? loadBalanced;
 
-  /// Also on when one of the other options for TLS is there, and for
-  /// `mongodb+srv://`. `tls=false` always turns it off.
+  /// Also on for `mongodb+srv://`, when another option that starts with `tls`
+  /// is there, and when the value of `tls` is not valid. Only a valid
+  /// `tls=false` turns it off.
   final bool tls;
 
   /// A PEM file with the authorities to trust, in place of the public ones.
@@ -225,7 +226,7 @@ final class MongoSettings {
   ]);
 
   /// Reads a [key]. Throws a [FormatException] when it is not one.
-  factory MongoSettings.fromKey(String key) => switch (jsonDecode(key)) {
+  factory MongoSettings.fromKey(String key) => switch (_json(key)) {
     [
       List<Object?> hosts,
       [String? srvName, String srvService, int srvMaxHosts],
@@ -312,6 +313,15 @@ final class MongoSettings {
   };
 
   static Never _bad() => throw const FormatException('bad settings');
+
+  /// The error of [jsonDecode] shows the text, and so the password.
+  static Object? _json(String key) {
+    try {
+      return jsonDecode(key);
+    } on FormatException {
+      _bad();
+    }
+  }
 
   static T _as<T>(Object? value) => value is T ? value : _bad();
 

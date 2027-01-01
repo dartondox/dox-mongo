@@ -61,11 +61,19 @@ typedef _FreeC = Void Function(Pointer<_Record>, Int32);
 typedef _Free = void Function(Pointer<_Record>, int);
 
 /// The resolver of Windows. It reads the DNS message itself and gives a list.
-// ponytail: written from the docs of Microsoft, no test ran on Windows yet
 abstract final class WindowsDns {
   static const int _noSuchName = 9003;
   static const int _noRecords = 9501;
   static const int _freeList = 1;
+
+  /// - `DNS_QUERY_TREAT_AS_FQDN`: the name is complete, so never add the domains
+  ///   of the system to it.
+  /// - `DNS_QUERY_NO_MULTICAST`: ask only DNS servers, not every machine in the
+  ///   local network. Any of them could answer.
+  /// - `DNS_QUERY_BYPASS_CACHE`: with a "no such name" in the cache of Windows,
+  ///   the next lookup gives the error 1460 (timeout) at once. Most hosts have no
+  ///   TXT record, so this must work.
+  static const int _options = 0x1000 | 0x800 | 0x8;
 
   static List<SrvRecord> srv(String name) => <SrvRecord>[
     for (Pointer<Void> data in _ask(name, DnsMessage.typeSrv))
@@ -95,7 +103,7 @@ abstract final class WindowsDns {
       int error = query(
         name.toNativeUtf16(allocator: arena),
         type,
-        0,
+        _options,
         nullptr,
         first,
         nullptr,

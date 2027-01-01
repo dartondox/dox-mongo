@@ -73,9 +73,9 @@ final class DnsMessage {
     if (code != 0 && code != _noSuchName) {
       throw MongoException('the DNS server answered with the error $code');
     }
-    if (code != 0 || count == 0) return;
-    // the answer does not fit
+    // The answer does not fit. It can also have no record at all.
     if (flags & 0x0200 != 0) _bad();
+    if (code != 0 || count == 0) return;
     _at = 12;
     for (int i = _data.getUint16(4); i > 0; i--) {
       _skipName();

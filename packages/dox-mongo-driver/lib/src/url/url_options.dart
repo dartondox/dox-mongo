@@ -11,10 +11,19 @@ final class UrlOptions {
   UrlOptions(String query) {
     int offset = 0;
     for (String pair in query.split('&')) {
+      // `w=1;tls=true` and `w=1?tls=true` would lose an option
+      if (pair.contains(_delimiters)) {
+        throw MongoException(
+          'the option at offset $offset of the connection options has a "?" or '
+          'a ";" that is not percent-encoded',
+        );
+      }
       _add(pair, offset);
       offset += pair.length + 1;
     }
   }
+
+  static final RegExp _delimiters = RegExp('[?;]');
 
   /// What was ignored, and why.
   final List<String> warnings = <String>[];
@@ -106,8 +115,10 @@ final class UrlOptions {
     }
     if (name == null) {
       // also in [_values], as a TXT record can not have it
+      String? near = _near(key);
       warnings.add(
-        'unknown option at offset $offset of the connection options',
+        'unknown option at offset $offset of the connection options'
+        '${near == null ? '' : '. Is it $near?'}',
       );
     } else if (_unsupportedNames.containsKey(key)) {
       warnings.add('the option $name is not supported');
@@ -120,6 +131,42 @@ final class UrlOptions {
       );
     }
     (_values[key] ??= <String>[]).add(value);
+  }
+
+  /// The option that the app can have meant with [key]. The unknown name can be a
+  /// piece of a password, so only a name of our list goes to the warning.
+  static String? _near(String key) {
+    for (int limit = 1; limit <= 2; limit++) {
+      for (MapEntry<String, String> option in _supportedNames.entries) {
+        // `w` is near to each short name, and `ssl` is the old name of `tls`
+        if (option.key == 'w' || option.key == 'ssl') continue;
+        if (limit == 2 && option.key.length < 6) continue;
+        if (_isNear(key, option.key, limit)) return option.value;
+      }
+    }
+    return null;
+  }
+
+  /// At most [limit] letters are other, missing, too many, or two that changed
+  /// places.
+  static bool _isNear(String a, String b, int limit) {
+    int i = 0;
+    while (i < a.length && i < b.length && a[i] == b[i]) {
+      i++;
+    }
+    String x = a.substring(i);
+    String y = b.substring(i);
+    if (x.isEmpty || y.isEmpty) return x.length + y.length <= limit;
+    if (limit == 0) return false;
+    int left = limit - 1;
+    return _isNear(x.substring(1), y.substring(1), left) ||
+        _isNear(x.substring(1), y, left) ||
+        _isNear(x, y.substring(1), left) ||
+        x.length > 1 &&
+            y.length > 1 &&
+            x[0] == y[1] &&
+            x[1] == y[0] &&
+            _isNear(x.substring(2), y.substring(2), left);
   }
 
   /// True when one of the options is not in [names].
@@ -177,7 +224,8 @@ final class UrlOptions {
       milliseconds == null ? null : Duration(milliseconds: milliseconds);
 
   /// [old]: takes also the other words that the spec has for old apps.
-  bool? boolean(String name, {bool old = true}) {
+  /// [bad]: what a bad value does, for the warning.
+  bool? boolean(String name, {bool old = true, String bad = _ignored}) {
     String? value = raw(name);
     switch (value) {
       case null:
@@ -193,12 +241,15 @@ final class UrlOptions {
         warnings.add('deprecated value for $name, use $name=false');
         return false;
       default:
-        return ignore(name);
+        return ignore(name, bad);
     }
   }
 
-  /// `tls` and its old name `ssl`. They must all say the same: else an app
-  /// could think that TLS is on.
+  /// `tls` and its old name `ssl`. Null: nothing says it.
+  ///
+  /// An app that wants TLS and has a typing error must not get a connection
+  /// with no TLS. So only a valid `false` turns it off. A bad value, or another
+  /// option for TLS, turns it on.
   bool? tls() {
     Set<String> values = <String>{...all('tls'), ...all('ssl')};
     if (values.length > 1) {
@@ -206,8 +257,14 @@ final class UrlOptions {
         'the options tls and ssl have different values',
       );
     }
-    return boolean(has('tls') ? 'tls' : 'ssl');
+    if (values.isEmpty) {
+      return _values.keys.any(_isForTls) ? true : null;
+    }
+    String name = has('tls') ? 'tls' : 'ssl';
+    return boolean(name, bad: 'TLS is on') ?? true;
   }
+
+  static bool _isForTls(String key) => key.startsWith('tls');
 
   ReadMode? readMode() {
     String? value = raw('readPreference');
@@ -242,9 +299,9 @@ final class UrlOptions {
   }
 
   /// A warning for a bad value. Null, so the default counts.
-  Null ignore(String name) {
-    warnings.add(
-      'the value of the option $name is not valid, so it is ignored',
-    );
+  Null ignore(String name, [String result = _ignored]) {
+    warnings.add('the value of the option $name is not valid, so $result');
   }
+
+  static const String _ignored = 'it is ignored';
 }

@@ -77,6 +77,27 @@ void main() {
     }
   });
 
+  test('the error of a damaged key does not show it', () {
+    String key = _read('mongodb://u:SECRET@h').key;
+    for (String bad in <String>[
+      key.substring(0, key.length - 1),
+      '$key]',
+      key.replaceFirst('"SECRET"', 'SECRET'),
+      key.replaceFirst('"SECRET"', '["SECRET"]'),
+    ]) {
+      expect(
+        () => MongoSettings.fromKey(bad),
+        throwsA(
+          isA<FormatException>().having(
+            (FormatException e) => '$e ${e.source}',
+            'text',
+            isNot(contains('SECRET')),
+          ),
+        ),
+      );
+    }
+  });
+
   test('the login is hidden in the texts', () {
     MongoSettings settings = _read('mongodb://SECRETuser:SECRETpw@a:1,b/db');
     expect('$settings', 'mongodb://<hidden>:<hidden>@a:1,b:27017/db');
@@ -114,7 +135,7 @@ void main() {
 
   test('a password with "/" or "?" does not go to another host', () {
     expect(_error('mongodb://u:123/pw@host/db'), contains('encoded'));
-    expect(_error('mongodb://u:123?pw@host/db'), contains('"="'));
+    expect(_error('mongodb://u:123?pw@host/db'), contains('encoded'));
   });
 
   test('a percent sign next to other Unicode characters', () {
@@ -138,12 +159,74 @@ void main() {
   });
 
   test('the names of bad options', () {
-    expect(_read('mongodb://h/?w=1&SECRET=SECRET').warnings, <String>[
+    List<String> warnings(String query) =>
+        _read('mongodb://h/?$query').warnings;
+    expect(warnings('w=1&SECRET=SECRET'), <String>[
       'unknown option at offset 4 of the connection options',
     ]);
-    expect(_read('mongodb://h/?COMPRESSORS=zlib').warnings, <String>[
+    expect(warnings('COMPRESSORS=zlib'), <String>[
       'the option compressors is not supported',
     ]);
+    // the name of the spec, never the text of the connection string
+    const Map<String, String> near = <String, String>{
+      'tsl': 'tls',
+      'TSL': 'tls',
+      'tlss': 'tls',
+      'replicaSte': 'replicaSet',
+      'authSorce': 'authSource',
+      'maxPolSize': 'maxPoolSize',
+    };
+    near.forEach((String typed, String name) {
+      expect(warnings('$typed=true'), <String>[
+        'unknown option at offset 0 of the connection options. '
+            'Is it $name?',
+      ]);
+    });
+  });
+
+  test('a bad value for TLS turns it on', () {
+    for (String value in <String>['True', 'ture', 'on', '', 'true#x']) {
+      for (String name in <String>['tls', 'ssl']) {
+        MongoSettings settings = _read('mongodb://h/?$name=$value');
+        expect(settings.tls, isTrue, reason: '$name=$value');
+        expect(settings.warnings, <String>[
+          'the value of the option $name is not valid, so TLS is on',
+        ]);
+      }
+    }
+    expect(_read('mongodb://h/?tls=no').tls, isFalse);
+    expect(_read('mongodb://h/').tls, isFalse);
+  });
+
+  test('a delimiter at the wrong place is an error', () {
+    for (String rest in <String>[
+      'db&tls=true',
+      'tls=true',
+      'db;tls',
+      '?w=majority?tls=true',
+      '?authSource=admin;tls=true',
+      '?replicaSet=rs0/?tls=true',
+      '?w=1&a?b=1',
+    ]) {
+      expect(_error('mongodb://h/$rest'), contains('percent-encoded'));
+    }
+    MongoSettings settings = _read(
+      'mongodb://h/a%26b%3D%3B?replicaSet=a%3Fb%3Bc',
+    );
+    expect(settings.database, 'a&b=;');
+    expect(settings.replicaSet, 'a?b;c');
+  });
+
+  test('a password with "?" and "=" does not go to another host', () {
+    for (String url in <String>[
+      'mongodb://admin:2024?x=1@db.example.com/shop',
+      'mongodb://admin:2024?x=1@db.example.com/shop?tls=true',
+      'mongodb://admin:2024/ab?x=1@db.example.com/shop',
+      'mongodb+srv://admin?x=1@db.example.com/shop',
+    ]) {
+      expect(_error(url), contains('percent-encoded'));
+      expect(_error(url), isNot(contains('admin')));
+    }
   });
 
   test('numbers that are not valid are ignored', () {
@@ -176,6 +259,10 @@ void main() {
 
   test('an option for TLS turns it on', () {
     expect(_read('mongodb://h/?tlsCAFile=a.pem').tls, isTrue);
+    for (String name in <String>['tlsCertificateKeyFile', 'tlsInsecure']) {
+      expect(_read('mongodb://h/?$name=x').tls, isTrue);
+      expect(_read('mongodb://h/?$name=x&ssl=false').tls, isFalse);
+    }
     expect(_read('mongodb://h/?tls=false&tlsCAFile=a.pem').tls, isFalse);
     expect(_read('mongodb+srv://h.example.com').tls, isTrue);
     expect(_read('mongodb+srv://h.example.com/?ssl=false').tls, isFalse);

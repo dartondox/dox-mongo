@@ -47,3 +47,32 @@ jobs:
       - name: Model tests
         working-directory: packages/dox-mongo
         run: dart test --concurrency=1
+
+  # Windows has its own DNS calls. There is no docker for Linux images here, so
+  # only the tests that need no server run.
+  test-windows:
+    name: test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      # not a path of bash: it goes into pubspec_overrides.yaml
+      DOX_DIR: ${{ github.workspace }}/../dox
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          sdk: stable
+      - run: ci/use-siblings.sh
+      - run: ci/get-specs.sh
+      - run: dart pub get
+      - name: Driver tests
+        working-directory: packages/dox-mongo-driver
+        run: |
+          folders="test/url test/dns test/login"
+          if [ -d test/bson ]; then folders="$folders test/bson"; fi
+          dart test --concurrency=1 $folders
