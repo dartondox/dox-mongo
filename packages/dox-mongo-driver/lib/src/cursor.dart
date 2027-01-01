@@ -56,11 +56,13 @@ final class MongoCursor<T> extends Stream<T> {
   /// How many rows came, for the [_limit].
   int _count = 0;
 
-  /// The batches with no row, one after the other.
+  /// The batches with no row that came at once, one after the other.
   int _empty = 0;
 
-  /// A good server never sends this many.
+  /// A good server never sends this many. Before an empty batch of a change
+  /// stream it waits for new rows, so those do not count.
   static const int _maxEmpty = 100;
+  static const int _atOnceMs = 10;
 
   // ---- batches ----
 
@@ -113,6 +115,7 @@ final class MongoCursor<T> extends Stream<T> {
     _server.enter();
     try {
       CursorCommand<T> command = _running = _next();
+      Stopwatch time = Stopwatch()..start();
       Batch<T> batch = await _server.run(command);
       if (!batch.namespace.contains('.')) {
         throw const MongoException('the cursor has a bad namespace');
@@ -124,7 +127,9 @@ final class MongoCursor<T> extends Stream<T> {
       }
       List<T> rows = batch.rows;
       _count += rows.length;
-      _empty = rows.isEmpty ? _empty + 1 : 0;
+      _empty = rows.isEmpty && time.elapsedMilliseconds < _atOnceMs
+          ? _empty + 1
+          : 0;
       if (_empty > _maxEmpty) {
         throw const MongoException('the cursor gives no rows, and has no end');
       }
@@ -145,7 +150,8 @@ final class MongoCursor<T> extends Stream<T> {
     }
   }
 
-  /// The longest time for a `killCursors`: it must not keep the app alive.
+  /// The longest wait for the answer to a `killCursors`: it must not keep the
+  /// app alive.
   static const Duration _killLimit = Duration(seconds: 5);
 
   /// Closes the cursor on the server. Nobody waits for the answer: after an
@@ -161,7 +167,10 @@ final class MongoCursor<T> extends Stream<T> {
       ..startArray('cursors')
       ..writeValue(null, BsonInt64(id))
       ..end();
-    Timer limit = Timer(_killLimit, command.cancel);
+    Timer limit = Timer.periodic(_killLimit, (_) {
+      // without a connection, it waits for the other commands of the app
+      if (command.conn != null) command.cancel();
+    });
     _server.runLast(command).whenComplete(limit.cancel).ignore();
   }
 

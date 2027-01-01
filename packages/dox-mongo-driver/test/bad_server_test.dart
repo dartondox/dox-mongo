@@ -227,6 +227,26 @@ void main() {
   });
 
   group('a cursor', () {
+    test('with many empty batches that the server waits for', () async {
+      int asked = 0;
+      String text = await withServer((FakePeer peer, FakeCommand command) {
+        bool isNext = command.name == 'getMore';
+        if (!isNext && command.name != 'find') return null;
+        int cursor = ++asked < 150 ? 5 : 0;
+        Timer(const Duration(milliseconds: 12), () {
+          peer.socket.add(
+            FakeMongo.reply(
+              command.id,
+              FakeMongo.batch(<BsonDocument>[], cursor: cursor, isNext: isNext),
+            ),
+          );
+        });
+        return const <int>[];
+      }, (FakeMongo _, MongoCollection<BsonDocument> rows) => find(rows));
+      expect(text, '[]');
+      expect(asked, 150);
+    });
+
     test('that gives no rows and has no end', () async {
       int asked = 0;
       String text = await withServer((FakePeer _, FakeCommand command) {
@@ -500,6 +520,46 @@ void main() {
     );
     // the client is closed, and its connection must end too
     await ended.future.timeout(const Duration(seconds: 7));
+  });
+
+  test('a killCursors waits for a connection as long as it must', () async {
+    Completer<void> asked = Completer<void>();
+    FakeMongo server = FakeMongo((FakePeer peer, FakeCommand command) {
+      switch (command.name) {
+        case 'find':
+          return FakeMongo.reply(
+            command.id,
+            FakeMongo.batch(<BsonDocument>[BsonDocument()], cursor: 5),
+          );
+        case 'ping':
+          Timer(const Duration(seconds: 7), () {
+            peer.socket.add(
+              FakeMongo.reply(command.id, BsonDocument()..setInt('ok', 1)),
+            );
+          });
+          return const <int>[];
+        case 'killCursors':
+          asked.complete();
+      }
+      return null;
+    });
+    await server.start();
+    MongoClient client = MongoClient.open(
+      'mongodb://127.0.0.1:${server.port}/?maxPoolSize=1',
+    );
+    MongoDatabase database = client.database('a');
+    StreamIterator<BsonDocument> rows = StreamIterator<BsonDocument>(
+      database.collection('b').find(BsonDocument()),
+    );
+    expect(await rows.moveNext(), isTrue);
+    Future<BsonDocument> slow = database.runCommand(
+      BsonDocument()..setInt('ping', 1),
+    );
+    await rows.cancel();
+    await slow;
+    await asked.future.timeout(const Duration(seconds: 2));
+    client.close();
+    await server.stop();
   });
 
   test('a user with no password', () async {
