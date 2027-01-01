@@ -10,3 +10,4 @@
 - Indexes in the model, and `createIndexes()` to make them.
 - Calculations with `sum`, `avg`, `min`, `max`, `groupBy` and `aggregate()`.
 - Soft deletes, and hooks for the changes of a model.
+- Transactions with `Mongo.transaction()`. All model queries in the function are a part of the transaction. If the transaction stops, the models get their old state back.

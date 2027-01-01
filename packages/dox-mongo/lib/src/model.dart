@@ -7,6 +7,7 @@ import 'package:dox_mongo/src/json_object.dart';
 import 'package:dox_mongo/src/model_not_found_exception.dart';
 import 'package:dox_mongo/src/mongo.dart';
 import 'package:dox_mongo/src/pagination.dart';
+import 'package:dox_mongo/src/transaction.dart';
 import 'package:dox_mongo_driver/dox_mongo_driver.dart';
 
 part 'aggregate.dart';
@@ -117,11 +118,15 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
   Future<void> saveQuietly() => exists ? _update() : _insert();
 
   Future<void> _insert() async {
+    _remember(_run);
     _prepareInsert(_now());
     // the object can change before the answer comes
     SavedValues values = _snapshot();
     try {
-      await _collection.insertOne(this as M);
+      await _send(
+        (MongoSession? session) =>
+            _collection.insertOne(this as M, session: session),
+      );
       _saved = values;
     } on MongoWriteException catch (e) {
       // it is there, but the write concern was not reached
@@ -159,6 +164,7 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
     _Filter filter = _idFilter(_checkId()!);
     UpdateChanges<M> changes = _changes();
     if (changes.isEmpty) return;
+    _remember(_run);
     DateTime? old = updatedAt;
     bool isStamped = $timestamps && !changes.has(_updatedAt);
     if (isStamped) {
@@ -167,7 +173,10 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
     }
     SavedValues values = _snapshot();
     try {
-      MongoUpdateResult result = await _collection.updateOne(filter, changes);
+      MongoUpdateResult result = await _send(
+        (MongoSession? session) =>
+            _collection.updateOne(filter, changes, session: session),
+      );
       if (result.matchedCount == 0) {
         throw ModelNotFoundException($collection, id: '$id');
       }
@@ -200,6 +209,7 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
     DateTime now = _now();
     for (M model in models) {
       model
+        .._remember(_run)
         .._prepareInsert(now)
         .._useConnection(_connection);
     }
@@ -209,7 +219,10 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
     // they are written in their order
     int stored = 0;
     try {
-      await _collection.insertMany(models);
+      await _send(
+        (MongoSession? session) =>
+            _collection.insertMany(models, session: session),
+      );
       stored = models.length;
     } on MongoWriteException catch (e) {
       stored = e.result.insertedCount;
@@ -222,6 +235,34 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
         models[i]._saved = values[i];
       }
     }
+  }
+
+  // ---- transactions ----
+
+  /// Before a write in the transaction [run]: keeps how the object is now, for
+  /// the case that the write does not come into effect.
+  void _remember(TransactionRun? run) {
+    if (run == null) return;
+    // with no fields, it is only a new object of the same class
+    M old = $codec.read(BsonReader(BsonDocument().toBytes()));
+    SavedValues oldSaved = old._saved!;
+    SavedValues? saved = _saved;
+    old.$copyFrom(this as M, oldSaved, saved ?? _snapshot(), null);
+    saved == null ? old._saved = null : oldSaved._id = saved._id;
+    run.onUndo(_ModelUndo<M>(this as M, old));
+  }
+
+  /// Sets back [exists] and what the write put into the fields. A value that
+  /// the app set itself stays, and [save] sends it again.
+  void _putBack(M old) {
+    SavedValues? saved = _saved;
+    if (saved != null) {
+      UpdateChanges<M> written = UpdateChanges<M>();
+      old.$compare(saved, written);
+      Set<String> names = written.names.difference(_changes().names);
+      $copyFrom(old, saved, old._snapshot(), names);
+    }
+    _saved = old._saved;
   }
 
   // ---- this document ----
@@ -302,7 +343,11 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
   Future<M> refresh() async {
     ObjectId? id = _checkId();
     if (id == null) throw StateError('refresh() needs a model with an id');
-    M? row = await _collection.findOne(_idFilter(id));
+    _remember(_run);
+    M? row = await _send(
+      (MongoSession? session) =>
+          _collection.findOne(_idFilter(id), session: session),
+    );
     if (row == null) throw ModelNotFoundException($collection, id: '$id');
     _take(row, null);
     return this as M;
@@ -328,9 +373,11 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
   Future<List<String>> createIndexes() async {
     List<ModelIndex<M>> indexes = this.indexes;
     if (indexes.isEmpty) return <String>[];
-    return _collection.createIndexes(<MongoIndex>[
-      for (ModelIndex<M> index in indexes) index._toMongo(),
-    ]);
+    return _send(
+      (MongoSession? session) => _collection.createIndexes(<MongoIndex>[
+        for (ModelIndex<M> index in indexes) index._toMongo(),
+      ], session: session),
+    );
   }
 
   // ---- hooks ----
@@ -349,6 +396,18 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
 
   /// For `jsonEncode()`. A Dox response uses [writeJson], which makes no maps.
   JsonObject toJson() => JsonObject.of(this);
+}
+
+final class _ModelUndo<M extends Model<M>> implements ModelUndo {
+  const _ModelUndo(this._model, this._old);
+
+  final M _model;
+
+  /// A copy from before the write.
+  final M _old;
+
+  @override
+  void undo() => _model._putBack(_old);
 }
 
 /// For the generated code: the values of a model as they are in the database.

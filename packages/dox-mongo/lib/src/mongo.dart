@@ -1,3 +1,4 @@
+import 'package:dox_mongo/src/transaction.dart';
 import 'package:dox_mongo_driver/dox_mongo_driver.dart';
 
 /// Where the models are: a connection string, and a name when the app has more
@@ -67,6 +68,73 @@ abstract final class Mongo {
   static MongoDatabase database([String name = defaultName]) => _find(name).$2;
 
   static MongoClient client([String name = defaultName]) => _find(name).$1;
+
+  /// Runs [body] in a transaction: all its writes come into effect together, or
+  /// none of them. It needs a replica set.
+  ///
+  /// ```dart
+  /// await Mongo.transaction(() async {
+  ///   await order.save();
+  ///   await Stock()
+  ///       .where(StockFields.item, order.item)
+  ///       .update(<Change<Stock>>[StockFields.count.increment(-1)]);
+  /// });
+  /// ```
+  ///
+  /// All queries of models in [body] are a part of it, also those in hooks.
+  /// Those of another [connection] are not. Await each query: one that runs
+  /// after the end of [body] throws a [MongoException].
+  ///
+  /// An error of [body] aborts it, and comes out of this method. So does an
+  /// error of a query, also when [body] catches it: the server then aborted the
+  /// transaction already.
+  ///
+  /// [body] can run more than once, eg. when another transaction changed the
+  /// same document. So it must change nothing outside of the database. Models
+  /// that it wrote are set back: `exists`, the times, and what `update()`
+  /// and `refresh()` took from the database.
+  ///
+  /// Inside of another transaction of the same [connection], [body] is a part
+  /// of that one. An error in it aborts all of it, also when the outer body
+  /// catches the error.
+  ///
+  /// For the other options see [MongoSession.startTransaction].
+  static Future<R> transaction<R>(
+    Future<R> Function() body, {
+    String connection = defaultName,
+    String? readConcernLevel,
+    WriteConcern? writeConcern,
+    Duration? maxCommitTime,
+  }) async {
+    TransactionRun? outer = TransactionRun.of(connection);
+    if (outer != null) return outer.join(body);
+    TransactionRun? run;
+    try {
+      return await client(connection).transaction<R>(
+        (MongoSession session) {
+          run?.undo();
+          return (run = TransactionRun(connection, session)).run(body);
+        },
+        readConcernLevel: readConcernLevel,
+        writeConcern: writeConcern,
+        maxCommitTime: maxCommitTime,
+      );
+    } on Object {
+      run?.undo();
+      rethrow;
+    }
+  }
+
+  /// The session of the [transaction] that this code runs in, or null. Give it
+  /// to a command of [database], which does not join by itself:
+  ///
+  /// ```dart
+  /// await Mongo.database()
+  ///     .collection('logs')
+  ///     .insertOne(log, session: Mongo.session());
+  /// ```
+  static MongoSession? session([String name = defaultName]) =>
+      (TransactionRun.of(name)?..check())?.session;
 
   static (MongoClient, MongoDatabase) _find(String name) =>
       _open[name] ??

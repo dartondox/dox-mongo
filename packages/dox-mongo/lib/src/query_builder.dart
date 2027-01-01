@@ -47,8 +47,6 @@ abstract class QueryBuilder<M extends Model<M>>
     return query;
   }
 
-  /// All commands of the models go through here. A session of a transaction
-  /// goes here too, when the driver has them.
   MongoCollection<R> _collectionOf<R>(BsonCodec<R> codec) =>
       Mongo.database(_connection).collection($collection).withCodec<R>(codec);
 
@@ -57,6 +55,16 @@ abstract class QueryBuilder<M extends Model<M>>
         ? $codec
         : _ConnectionCodec<M>($codec, _connection),
   );
+
+  /// All commands of the models go through here, or through
+  /// [TransactionRun.rows] for a [cursor]. [command] gets the session of the
+  /// transaction that this code runs in, or null.
+  Future<R> _send<R>(Future<R> Function(MongoSession? session) command) {
+    TransactionRun? run = _run;
+    return run == null ? command(null) : run.inTurn<R>(command);
+  }
+
+  TransactionRun? get _run => TransactionRun.of(_connection);
 
   String get _connection => _lazyState?.connection ?? Mongo.defaultName;
 
@@ -88,7 +96,9 @@ abstract class QueryBuilder<M extends Model<M>>
     _QueryState? state = _lazyState;
     return _Filter(<_Condition>[
       ?first,
-      if (state != null && !state.where.isEmpty) state.where,
+      // in a transaction the command can wait, and the query can change
+      if (state != null && !state.where.isEmpty)
+        _run == null ? state.where : state.where.copy(),
       if (_isSoft)
         ...switch (trash ?? state?.trash ?? _Trash.without) {
           _Trash.without => const <_Condition>[
@@ -163,7 +173,7 @@ abstract class QueryBuilder<M extends Model<M>>
 
   _Sort? get _sort {
     List<(String, int)>? order = _lazyState?.order;
-    return order == null ? null : _Sort(order);
+    return order == null ? null : _Sort(order.toList());
   }
 
   // ---- read ----
@@ -181,14 +191,18 @@ abstract class QueryBuilder<M extends Model<M>>
     skip: offset ?? _lazyState?.offset ?? 0,
     limit: limit ?? _lazyState?.limit ?? 0,
     batchSize: batchSize,
+    session: _run?.session,
   );
+
+  Future<List<R>> _toList<R>(MongoCursor<R> rows) =>
+      _send((MongoSession? _) => rows.toList());
 
   /// A limit of 0. The server would read it as "no limit", so nothing is sent.
   bool get _isNone => _lazyState?.limit == 0;
 
   /// All documents that the query finds.
   Future<List<M>> get() async =>
-      _isNone ? <M>[] : await _cursor<M>(_collection).toList();
+      _isNone ? <M>[] : await _toList(_cursor<M>(_collection));
 
   /// Like [get], but the rows are an `@Embedded()` class with only some of the
   /// fields. The server sends only those.
@@ -200,10 +214,12 @@ abstract class QueryBuilder<M extends Model<M>>
   /// To return the rows as JSON, see [EmbeddedCodec.jsonList].
   Future<List<R>> getAs<R>(EmbeddedCodec<R> codec) async => _isNone
       ? <R>[]
-      : await _cursor<R>(
-          _collectionOf<R>(codec),
-          projection: _Projection(codec.fields),
-        ).toList();
+      : await _toList(
+          _cursor<R>(
+            _collectionOf<R>(codec),
+            projection: _Projection(codec.fields),
+          ),
+        );
 
   /// The documents one by one, for a result that is too big for a list. The
   /// server sends [chunkSize] at a time.
@@ -211,12 +227,25 @@ abstract class QueryBuilder<M extends Model<M>>
   /// ```dart
   /// await for (Post post in Post().cursor()) { ... }
   /// ```
-  Stream<M> cursor({int chunkSize = 1000}) => _isNone
-      ? Stream<M>.empty()
-      : _cursor<M>(_collection, batchSize: chunkSize);
+  Stream<M> cursor({int chunkSize = 1000}) {
+    if (_isNone) return Stream<M>.empty();
+    TransactionRun? run = _run;
+    Stream<M> rows = _cursor<M>(_collection, batchSize: chunkSize);
+    return run == null ? rows : run.rows(rows);
+  }
 
-  Future<M?> _first(_Filter filter) =>
-      _collection.findOne(filter, sort: _sort, skip: _lazyState?.offset ?? 0);
+  Future<M?> _first(_Filter filter) {
+    _Sort? sort = _sort;
+    int offset = _lazyState?.offset ?? 0;
+    return _send(
+      (MongoSession? session) => _collection.findOne(
+        filter,
+        sort: sort,
+        skip: offset,
+        session: session,
+      ),
+    );
+  }
 
   /// The first document that the query finds, or null.
   Future<M?> getFirst() => _first(_filter());
@@ -261,7 +290,7 @@ abstract class QueryBuilder<M extends Model<M>>
     int total;
     try {
       (data, total) = await (
-        _cursor<M>(_collection, limit: perPage, offset: before).toList(),
+        _toList(_cursor<M>(_collection, limit: perPage, offset: before)),
         count(),
       ).wait;
     } on ParallelWaitError<(List<M>?, int?), (AsyncError?, AsyncError?)> catch (
@@ -344,10 +373,14 @@ abstract class QueryBuilder<M extends Model<M>>
     bool upsert = false,
     _Trash? trash,
   }) async {
-    MongoUpdateResult result = await _collection.updateMany(
-      _filter(trash: trash),
-      changes,
-      upsert: upsert,
+    _Filter filter = _filter(trash: trash);
+    MongoUpdateResult result = await _send(
+      (MongoSession? session) => _collection.updateMany(
+        filter,
+        changes,
+        upsert: upsert,
+        session: session,
+      ),
     );
     return result.upsertedId == null ? result.modifiedCount : 1;
   }
@@ -379,9 +412,12 @@ abstract class QueryBuilder<M extends Model<M>>
   Future<int> forceDelete() async {
     _checkWrite('forceDelete');
     bool isOnly = _state.trash == _Trash.only;
-    return (await _collection.deleteMany(
-      _filter(trash: isOnly ? _Trash.only : _Trash.with_),
-    )).deletedCount;
+    _Filter filter = _filter(trash: isOnly ? _Trash.only : _Trash.with_);
+    MongoDeleteResult result = await _send(
+      (MongoSession? session) =>
+          _collection.deleteMany(filter, session: session),
+    );
+    return result.deletedCount;
   }
 
   /// Brings back the soft deleted documents that the query finds, and gives how
@@ -395,13 +431,27 @@ abstract class QueryBuilder<M extends Model<M>>
   // ---- count and the others ----
 
   /// How many documents the conditions find. [limit] and [offset] do not count.
-  Future<int> count() => _collection.countDocuments(_filter());
+  Future<int> count() {
+    _Filter filter = _filter();
+    return _send(
+      (MongoSession? session) =>
+          _collection.countDocuments(filter, session: session),
+    );
+  }
 
   /// True when the query finds a document.
-  Future<bool> hasRows() async =>
-      await _collectionOf<BsonDocument>(const BsonDocumentCodec())
-          .findOne(_filter(), projection: const _Projection(<String>['_id'])) !=
-      null;
+  Future<bool> hasRows() async {
+    _Filter filter = _filter();
+    BsonDocument? row = await _send(
+      (MongoSession? session) =>
+          _collectionOf<BsonDocument>(const BsonDocumentCodec()).findOne(
+            filter,
+            projection: const _Projection(<String>['_id']),
+            session: session,
+          ),
+    );
+    return row != null;
+  }
 
   Future<bool> hasNoRows() async => !await hasRows();
 
@@ -448,15 +498,15 @@ abstract class QueryBuilder<M extends Model<M>>
     _Accumulator accumulator,
     ValueCodec<K> key,
     ValueCodec<V> value,
-  ) =>
-      _collectionOf<Group<K, V?>>(_GroupCodec<K, V>(key, value))
-          .aggregate(<BsonWritable>[
-            _Stage(r'$match', _filter()),
-            _Stage(r'$group', _GroupStage(path, accumulator)),
-            if (path != null)
-              const _Stage(r'$sort', _Sort(<(String, int)>[('_id', 1)])),
-          ])
-          .toList();
+  ) => _toList(
+    _collectionOf<Group<K, V?>>(_GroupCodec<K, V>(key, value))
+        .aggregate(<BsonWritable>[
+          _Stage(r'$match', _filter()),
+          _Stage(r'$group', _GroupStage(path, accumulator)),
+          if (path != null)
+            const _Stage(r'$sort', _Sort(<(String, int)>[('_id', 1)])),
+        ], session: _run?.session),
+  );
 
   /// One result for each value of [field], in the order of the values.
   ///
@@ -483,15 +533,17 @@ abstract class QueryBuilder<M extends Model<M>>
     _Filter filter = _filter();
     _Sort? sort = _sort;
     int? limit = state?.limit;
-    List<R> rows = await _collectionOf<R>(codec).aggregate(<BsonWritable>[
-      // some stages must be the first one
-      if (filter._conditions.isNotEmpty) _Stage(r'$match', filter),
-      if (sort != null) _Stage(r'$sort', sort),
-      if (state != null && state.offset != 0)
-        BsonDocument()..setInt(r'$skip', state.offset),
-      if (limit != null) BsonDocument()..setInt(r'$limit', limit),
-      ...stages,
-    ]).toList();
+    List<R> rows = await _toList(
+      _collectionOf<R>(codec).aggregate(<BsonWritable>[
+        // some stages must be the first one
+        if (filter._conditions.isNotEmpty) _Stage(r'$match', filter),
+        if (sort != null) _Stage(r'$sort', sort),
+        if (state != null && state.offset != 0)
+          BsonDocument()..setInt(r'$skip', state.offset),
+        if (limit != null) BsonDocument()..setInt(r'$limit', limit),
+        ...stages,
+      ], session: _run?.session),
+    );
     if (_connection != Mongo.defaultName) {
       for (R row in rows) {
         if (row is QueryBuilder) row._useConnection(_connection);
@@ -572,11 +624,19 @@ final class _ModelQuery<M extends Model<M>> extends QueryBuilder<M> {
       return 0;
     }
     List<_Condition> conditions = _conditions;
-    int count = isForced
-        ? (await _collection.deleteOne(
-            _Filter(<_Condition>[_IdCondition(id), ...conditions]),
-          )).deletedCount
-        : await _change(id, _softDelete(_now()));
+    int count;
+    if (isForced) {
+      _model._remember(_run);
+      MongoDeleteResult result = await _send(
+        (MongoSession? session) => _collection.deleteOne(
+          _Filter(<_Condition>[_IdCondition(id), ...conditions]),
+          session: session,
+        ),
+      );
+      count = result.deletedCount;
+    } else {
+      count = await _change(id, _softDelete(_now()));
+    }
     // the document can be there, with other values
     if (count == 0 && conditions.isNotEmpty) return 0;
     // so save() makes the document again
@@ -587,10 +647,14 @@ final class _ModelQuery<M extends Model<M>> extends QueryBuilder<M> {
 
   Future<int> _change(ObjectId id, UpdateChanges<M> changes) async {
     if (changes.isEmpty) return 0;
-    M? row = await _collection.findOneAndUpdate(
-      _Filter(<_Condition>[_IdCondition(id), ..._conditions]),
-      changes,
-      returnNew: true,
+    _model._remember(_run);
+    M? row = await _send(
+      (MongoSession? session) => _collection.findOneAndUpdate(
+        _Filter(<_Condition>[_IdCondition(id), ..._conditions]),
+        changes,
+        returnNew: true,
+        session: session,
+      ),
     );
     if (row == null) return 0;
     _model._take(row, changes.names);

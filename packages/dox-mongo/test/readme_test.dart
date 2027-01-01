@@ -8,7 +8,7 @@ import 'readme/post.dart';
 
 /// Runs the examples of the README files.
 void main() {
-  setUpAll(() => MongoTestServer.open('readme'));
+  setUpAll(() => MongoTestServer.open('readme', isReplicaSet: true));
   tearDownAll(Mongo.close);
 
   test('the examples of the README run', () async {
@@ -110,6 +110,15 @@ void main() {
       PostFields.views.set(1),
     ]);
     expect(taken, 1);
+
+    Note history = Note()..text = 'The title was Hello';
+    await Mongo.transaction(() async {
+      post.title = 'Hello again';
+      await post.save();
+      await history.save();
+    });
+    expect((await Post().find(post.id!))?.title, 'Hello again');
+    expect(await Note().count(), 2);
 
     await post.delete();
     await Post().where(PostFields.title, 'Hello').delete();
