@@ -1,0 +1,48 @@
+name: CI
+
+# The Dart checks, and the tests against real MongoDB servers in docker.
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  pull_request:
+  # release.yaml runs all of it on a tag
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (MongoDB ${{ matrix.mongo }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mongo: ['7.0', '8.0', '9.0']
+    env:
+      MONGO_VERSION: ${{ matrix.mongo }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get the servers
+        run: docker pull -q "mongo:$MONGO_VERSION"
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          sdk: stable
+      - run: ci/use-siblings.sh
+      - run: dart pub get
+      - name: Dart checks
+        run: |
+          dart format --output=none --set-exit-if-changed .
+          dart analyze --fatal-infos .
+      # the tests start and stop their own servers
+      - name: Driver tests
+        working-directory: packages/dox-mongo-driver
+        run: dart test --concurrency=1
+      - name: Model tests
+        working-directory: packages/dox-mongo
+        run: dart test --concurrency=1

@@ -1,0 +1,48 @@
+name: Release
+
+# A tag <package>-v<version>, eg. dox_mongo-v0.1.0, publishes that package to
+# pub.dev. The tag must be on main and match the pubspec.yaml of the package.
+# Release dox_mongo_driver first when dox_mongo needs its new version.
+
+on:
+  push:
+    tags: ['dox_mongo-v*', 'dox_mongo_driver-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yaml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    environment: pub.dev
+    permissions:
+      id-token: write # pub.dev automated publishing (OIDC)
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that the tag is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" HEAD && git checkout "$GITHUB_SHA"
+      - name: Check that the tag matches the package
+        run: |
+          package=${GITHUB_REF_NAME%%-v*}
+          dir=packages/${package//_/-}
+          v=$(sed -nE 's/^version:[[:space:]]*([^[:space:]]+).*/\1/p' "$dir/pubspec.yaml")
+          [ "$package-v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME, pubspec $v"; exit 1; }
+          echo "DIR=$dir" >> "$GITHUB_ENV"
+      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        with:
+          sdk: stable
+      - name: Publish to pub.dev
+        run: cd "$DIR" && dart pub publish --force

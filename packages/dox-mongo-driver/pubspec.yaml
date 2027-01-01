@@ -1,0 +1,21 @@
+name: dox_mongo_driver
+description: MongoDB driver in pure Dart, on the sockets of dox_io, with one connection pool for all isolates. Used by dox_mongo.
+version: 0.1.0-alpha.1
+repository: https://github.com/dartondox/dox-mongo
+homepage: https://dartondox.dev
+
+environment:
+  sdk: ^3.13.0
+resolution: workspace
+
+dependencies:
+  crypto: ^3.0.7
+  dox_convert: ^0.1.0
+  dox_io: ^0.1.0
+  ffi: ^2.1.4
+  saslprep: ^1.1.0
+
+dev_dependencies:
+  covfuzz: 0.1.1
+  lints: ^6.1.0
+  test: ^1.33.0
