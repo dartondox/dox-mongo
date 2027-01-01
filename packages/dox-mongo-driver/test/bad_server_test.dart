@@ -399,6 +399,22 @@ void main() {
       expect(text, oneRow);
     });
 
+    test('that the server says is done before its proof', () async {
+      List<String> names = <String>[];
+      Future<String> early(String password) =>
+          login((FakePeer peer, FakeCommand command) {
+            names.add(command.name);
+            if (command.name != 'hello') return null;
+            BsonDocument answer = peer.usual(command);
+            answer.getDocument('speculativeAuthenticate').setBool('done', true);
+            return FakeMongo.reply(command.id, answer);
+          }, 'u:$password');
+      expect(await early(FakePeer.password), oneRow);
+      expect(names, <String>['hello', 'saslContinue', 'find']);
+      expect(await early('other'), contains('does not know the password'));
+      expect(names.last, 'saslContinue');
+    });
+
     test('with no end', () async {
       bool isProved = false;
       String text = await login((FakePeer peer, FakeCommand command) {

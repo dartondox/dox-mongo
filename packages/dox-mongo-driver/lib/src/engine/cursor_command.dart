@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:dox_io/pool.dart' show Broken;
 import 'package:dox_mongo_driver/bson.dart';
 import 'package:dox_mongo_driver/src/engine/command.dart';
+import 'package:dox_mongo_driver/src/engine/driver.dart';
 import 'package:dox_mongo_driver/src/engine/write_command.dart';
 import 'package:dox_mongo_driver/src/exceptions.dart';
 import 'package:dox_mongo_driver/src/results.dart';
@@ -61,7 +62,8 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>> {
       _skips = true;
       super.read(b, d, at, end);
       _batch
-        ?..error = e
+        // those of the codec of the app stay as they are
+        ?..error = e is BsonException ? mongo.driver.unreadable(e) : e
         ..stack = stack;
     }
     if (_batch == null) throw const BsonException('there is no cursor');
@@ -70,13 +72,14 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>> {
   @override
   void take(int field, BsonReader reader) {
     if (field != Reply.cursor) return;
-    List<T> rows = <T>[];
+    List<T>? rows = _skips ? <T>[] : null;
     int? cursor;
     String? namespace;
     reader.startDocument();
     while (true) {
       switch (reader.nextField(_fields)) {
         case 0 || 3 when !_skips:
+          rows = <T>[];
           reader.startArray();
           while (reader.next()) {
             reader.startDocument();
@@ -90,8 +93,8 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>> {
           namespace = reader.readString();
         case BsonFields.end:
           reader.end();
-          if (cursor == null || namespace == null) {
-            throw const BsonException('the cursor has no id or no ns');
+          if (rows == null || cursor == null || namespace == null) {
+            throw const BsonException('the cursor has no batch, id or ns');
           }
           _batch = Batch<T>(rows, cursor, namespace);
           return;
@@ -100,15 +103,13 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>> {
   }
 }
 
-/// `findAndModify`: the one document, or null.
-final class ValueCommand<T> extends FieldsCommand<T?> {
-  ValueCommand(this._codec, MongoCancelToken? token)
-    : super(Concern.write, token);
-
-  final BsonCodec<T> _codec;
+/// A command that changes something other than documents, eg. `drop`. It fails
+/// also when only the write concern was not reached.
+base class ChangeCommand<R> extends FieldsCommand<R?> {
+  ChangeCommand([MongoCancelToken? token]) : super(Concern.write, token);
 
   @override
-  T? result;
+  R? result;
 
   MongoWriteConcernError? _concernError;
 
@@ -128,10 +129,73 @@ final class ValueCommand<T> extends FieldsCommand<T?> {
   void take(int field, BsonReader reader) {
     if (field == Reply.writeConcernError) {
       _concernError = ErrorReader(reader).concernError;
-    } else if (field == Reply.value && !reader.isNull) {
-      reader.startDocument();
-      result = _codec.read(reader);
-      reader.end();
     }
+  }
+}
+
+/// A codec for the rows of a command of the driver, which nobody writes.
+abstract base class RowReader<T> implements BsonCodec<T> {
+  const RowReader();
+
+  @override
+  void write(BsonWriter writer, T value) =>
+      throw UnsupportedError('only the server makes these');
+}
+
+/// `findAndModify`: the one document, or null.
+final class ValueCommand<T> extends ChangeCommand<T> {
+  ValueCommand(this._codec, super.token);
+
+  final BsonCodec<T> _codec;
+
+  @override
+  void take(int field, BsonReader reader) {
+    if (field != Reply.value) return super.take(field, reader);
+    if (reader.isNull) return;
+    reader.startDocument();
+    result = _codec.read(reader);
+    reader.end();
+  }
+}
+
+/// `count`.
+final class CountCommand extends FieldsCommand<int> {
+  CountCommand(MongoCancelToken? token) : super(Concern.read, token);
+
+  int? _count;
+
+  @override
+  int get result => _count!;
+
+  @override
+  void read(Uint8List b, ByteData d, int at, int end) {
+    super.read(b, d, at, end);
+    if (_count == null) throw const BsonException('there is no count');
+  }
+
+  @override
+  void take(int field, BsonReader reader) {
+    if (field == Reply.n) _count = reader.readInt();
+  }
+}
+
+/// `distinct`.
+final class DistinctCommand extends FieldsCommand<List<BsonValue>> {
+  DistinctCommand(MongoCancelToken? token) : super(Concern.read, token);
+
+  List<BsonValue>? _values;
+
+  @override
+  List<BsonValue> get result => _values!;
+
+  @override
+  void read(Uint8List b, ByteData d, int at, int end) {
+    super.read(b, d, at, end);
+    if (_values == null) throw const BsonException('there are no values');
+  }
+
+  @override
+  void take(int field, BsonReader reader) {
+    if (field == Reply.values) _values = reader.readArray().values;
   }
 }

@@ -187,10 +187,10 @@ final class MongoCollection<T> {
     String? comment,
     MongoCancelToken? cancelToken,
   }) async {
-    List<BsonDocument> rows = await _runner
-        .aggregate<BsonDocument>(
+    List<int> rows = await _runner
+        .aggregate<int>(
           BsonString(name),
-          const BsonDocumentCodec(),
+          const _CountReader(),
           <BsonWritable>[
             _Match(filter),
             if (skip != 0) BsonDocument()..setInt(r'$skip', skip),
@@ -209,7 +209,7 @@ final class MongoCollection<T> {
           cancelToken: cancelToken,
         )
         .toList();
-    return rows.isEmpty ? 0 : rows.first.getInt('n');
+    return rows.isEmpty ? 0 : rows.first;
   }
 
   /// About how many documents the collection has. The server knows the number,
@@ -219,10 +219,10 @@ final class MongoCollection<T> {
     String? comment,
     MongoCancelToken? cancelToken,
   }) async {
-    DocumentCommand command = DocumentCommand(Concern.read, cancelToken);
+    CountCommand command = CountCommand(cancelToken);
     _runner.start(command, 'count', name);
     Fields.options(command.message, null, null, maxTime, comment);
-    return (await _runner.run(command)).getInt('n');
+    return _runner.run(command);
   }
 
   /// Each value of [field] in the documents that [filter] finds, one time.
@@ -234,12 +234,12 @@ final class MongoCollection<T> {
     String? comment,
     MongoCancelToken? cancelToken,
   }) async {
-    DocumentCommand command = DocumentCommand(Concern.read, cancelToken);
+    DistinctCommand command = DistinctCommand(cancelToken);
     _runner.start(command, 'distinct', name);
     BsonWriter out = command.message..writeString('key', field);
     Fields.document(out, 'query', filter);
     Fields.options(out, null, collation, maxTime, comment);
-    return (await _runner.run(command)).getArray('values').values;
+    return _runner.run(command);
   }
 
   // ---- write ----
@@ -520,7 +520,7 @@ final class MongoCollection<T> {
 
   /// Makes [indexes], and gives their names. One that is there already is fine.
   Future<List<String>> createIndexes(List<MongoIndex> indexes) async {
-    DocumentCommand command = DocumentCommand(Concern.write, null);
+    ChangeCommand<void> command = ChangeCommand<void>();
     _runner.start(command, 'createIndexes', name);
     Fields.documents(command.message, 'indexes', indexes);
     await _runner.change(command);
@@ -537,7 +537,7 @@ final class MongoCollection<T> {
       null,
     );
     _runner.start(command, 'listIndexes', name);
-    return _runner.list(command);
+    return _runner.list(command, const BsonDocumentCodec());
   }
 
   /// Drops the index with the name [index]. `*` is not allowed: it would be all
@@ -546,7 +546,7 @@ final class MongoCollection<T> {
     if (index == '*') {
       throw ArgumentError.value(index, 'index', 'Must be the name of one');
     }
-    DocumentCommand command = DocumentCommand(Concern.write, null);
+    ChangeCommand<void> command = ChangeCommand<void>();
     _runner.start(command, 'dropIndexes', name);
     command.message.writeString('index', index);
     await _runner.change(command);
@@ -555,7 +555,7 @@ final class MongoCollection<T> {
   /// Drops the collection, with its documents and indexes. It is no error when
   /// there is none.
   Future<void> drop() async {
-    DocumentCommand command = DocumentCommand(Concern.write, null);
+    ChangeCommand<void> command = ChangeCommand<void>();
     _runner.start(command, 'drop', name);
     await _runner.change(command, ignoreMissing: true);
   }
@@ -569,4 +569,13 @@ final class _Match implements BsonWritable {
   @override
   void writeFields(BsonWriter writer) =>
       Fields.document(writer, r'$match', _filter);
+}
+
+/// The one row of `countDocuments`.
+final class _CountReader extends RowReader<int> {
+  const _CountReader();
+
+  @override
+  int read(BsonReader reader) =>
+      const BsonDocumentCodec().read(reader).getInt('n');
 }

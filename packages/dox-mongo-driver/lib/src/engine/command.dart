@@ -58,6 +58,7 @@ base mixin class Reply {
     'upserted',
     'writeErrors',
     'writeConcernError',
+    'values',
   ]);
   static const int cursor = 0;
   static const int value = 1;
@@ -71,6 +72,7 @@ base mixin class Reply {
   static const int upserted = 9;
   static const int writeErrors = 10;
   static const int writeConcernError = 11;
+  static const int values = 12;
 
   List<String> labels = const <String>[];
 

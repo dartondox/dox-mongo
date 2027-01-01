@@ -238,7 +238,14 @@ final class Handshake {
 
   /// Reads an [answer], and gives the next message. Null: the connection is
   /// ready.
-  BsonWriter? read(BsonDocument answer) => _next(answer);
+  BsonWriter? read(BsonDocument answer) {
+    BsonWriter? message = _next(answer);
+    // the `done` of the server says nothing about who it is
+    if (message == null && _credential != null && !_login.isDone) {
+      throw const MongoException('the login failed: it ended too early');
+    }
+    return message;
+  }
 
   /// The server refused a message of the handshake.
   MongoException refused(MongoServerException error) {

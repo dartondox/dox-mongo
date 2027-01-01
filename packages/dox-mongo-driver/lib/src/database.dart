@@ -54,26 +54,20 @@ final class MongoDatabase {
   Future<List<MongoCollectionInfo>> listCollections({
     BsonWritable? filter,
   }) async {
-    CursorCommand<BsonDocument> command = CursorCommand<BsonDocument>(
-      const BsonDocumentCodec(),
-      Concern.none,
-      null,
-    )..start(name, 'listCollections', BsonInt32(1));
+    CursorCommand<MongoCollectionInfo> command =
+        CursorCommand<MongoCollectionInfo>(
+          const _InfoReader(),
+          Concern.none,
+          null,
+        )..start(name, 'listCollections', BsonInt32(1));
     Fields.optionalDocument(command.message, 'filter', filter);
-    return <MongoCollectionInfo>[
-      for (BsonDocument row in await _runner.list(command))
-        MongoCollectionInfo(
-          name: row.getString('name'),
-          type: row.getStringOrNull('type') ?? 'collection',
-          options: row.getDocumentOrNull('options') ?? BsonDocument(),
-        ),
-    ];
+    return _runner.list(command, const _InfoReader());
   }
 
   /// Makes the collection [name]. Only needed for one with [options], eg.
   /// `{capped: true, size: 4096}` or a `validator`.
   Future<void> createCollection(String name, {BsonWritable? options}) async {
-    DocumentCommand command = DocumentCommand(Concern.write, null);
+    ChangeCommand<void> command = ChangeCommand<void>();
     _runner.start(command, 'create', name);
     options?.writeFields(command.message);
     await _runner.change(command);
@@ -95,4 +89,18 @@ final class MongoCollectionInfo {
 
   /// What it was made with, eg. a `validator`.
   final BsonDocument options;
+}
+
+final class _InfoReader extends RowReader<MongoCollectionInfo> {
+  const _InfoReader();
+
+  @override
+  MongoCollectionInfo read(BsonReader reader) {
+    BsonDocument row = const BsonDocumentCodec().read(reader);
+    return MongoCollectionInfo(
+      name: row.getString('name'),
+      type: row.getStringOrNull('type') ?? 'collection',
+      options: row.getDocumentOrNull('options') ?? BsonDocument(),
+    );
+  }
 }

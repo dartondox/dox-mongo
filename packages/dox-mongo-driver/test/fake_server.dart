@@ -33,6 +33,7 @@ base class FakeMongo {
     connections++;
     socket
       ..setOption(SocketOption.tcpNoDelay, true)
+      ..setRawOption(_reset)
       // a client that left is no error of the test
       ..done.ignore();
     FakePeer peer = FakePeer(socket);
@@ -60,6 +61,14 @@ base class FakeMongo {
         _answer(peer, command) ?? reply(command.id, peer.usual(command));
     if (bytes.isNotEmpty && !peer.isClosed) peer.socket.add(bytes);
   }
+
+  /// SO_LINGER with 0 seconds: a close is a reset. Else each connection keeps
+  /// its port for a while, and many of them take all ports of the system.
+  static final RawSocketOption _reset = RawSocketOption(
+    RawSocketOption.levelSocket,
+    Platform.isLinux ? 13 : 0x80,
+    Uint8List.sublistView(Int32List.fromList(<int>[1, 0])),
+  );
 
   // ---- messages ----
 

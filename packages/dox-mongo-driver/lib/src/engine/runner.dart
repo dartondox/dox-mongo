@@ -5,7 +5,6 @@ import 'package:dox_mongo_driver/src/engine/cursor_command.dart';
 import 'package:dox_mongo_driver/src/engine/fields.dart';
 import 'package:dox_mongo_driver/src/engine/server.dart';
 import 'package:dox_mongo_driver/src/exceptions.dart';
-import 'package:dox_mongo_driver/src/results.dart';
 
 /// What the collections and the database share: commands on one database.
 final class Runner {
@@ -30,44 +29,25 @@ final class Runner {
   }
 
   /// All rows of [command]. None when there is no such collection.
-  Future<List<BsonDocument>> list(CursorCommand<BsonDocument> command) async {
+  Future<List<T>> list<T>(CursorCommand<T> command, BsonCodec<T> codec) async {
     try {
-      return await MongoCursor<BsonDocument>(
-        server,
-        command,
-        const BsonDocumentCodec(),
-      ).toList();
+      return await MongoCursor<T>(server, command, codec).toList();
     } on MongoServerException catch (e) {
-      if (e.code == _noCollection) return <BsonDocument>[];
+      if (e.code == _noCollection) return <T>[];
       rethrow;
     }
   }
 
-  /// Runs a command that changes a collection, and throws also when only its
-  /// write concern failed.
+  /// Runs [command], which can have no collection to work on.
   Future<void> change(
-    DocumentCommand command, {
+    ChangeCommand<void> command, {
     bool ignoreMissing = false,
   }) async {
-    BsonDocument answer;
     try {
-      answer = await server.run(command);
+      await server.run(command);
     } on MongoServerException catch (e) {
-      if (ignoreMissing && e.code == _noCollection) return;
-      rethrow;
+      if (!ignoreMissing || e.code != _noCollection) rethrow;
     }
-    BsonDocument? failed = answer.getDocumentOrNull('writeConcernError');
-    if (failed == null) return;
-    throw MongoWriteException(
-      errors: const <MongoWriteError>[],
-      concernError: MongoWriteConcernError(
-        code: failed.getIntOrNull('code') ?? 0,
-        codeName: failed.getStringOrNull('codeName'),
-        message: failed.getStringOrNull('errmsg') ?? '',
-        details: failed.getDocumentOrNull('errInfo'),
-      ),
-      result: const MongoBulkResult(),
-    );
   }
 
   /// [target]: the name of a collection, or 1 for the whole database.
