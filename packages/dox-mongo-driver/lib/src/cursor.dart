@@ -1,0 +1,241 @@
+import 'dart:async';
+
+import 'package:dox_mongo_driver/bson.dart';
+import 'package:dox_mongo_driver/src/engine/command.dart';
+import 'package:dox_mongo_driver/src/engine/cursor_command.dart';
+import 'package:dox_mongo_driver/src/engine/server.dart';
+import 'package:dox_mongo_driver/src/mongo_exception.dart';
+
+/// The rows of a `find` or an `aggregate`.
+///
+/// ```dart
+/// await for (BsonDocument post in posts.find(filter)) { ... }
+/// List<BsonDocument> all = await posts.find(filter).toList();
+/// ```
+///
+/// The command runs when you listen, one time. The server gives the rows in
+/// batches, and the next batch is read only when you took the rows of the last
+/// one. Between two batches it holds no connection. Leave the loop, or cancel
+/// the subscription, to close the cursor on the server.
+///
+/// [toList] is the fastest way to all rows.
+final class MongoCursor<T> extends Stream<T> {
+  /// For the driver. [first]: the command that opens the cursor.
+  MongoCursor(
+    this._server,
+    this._first,
+    this._codec, {
+    this._batchSize = 0,
+    this._limit = 0,
+    this._comment,
+    this._token,
+  });
+
+  final MongoServer _server;
+  final BsonCodec<T> _codec;
+  final int _batchSize;
+
+  /// 0: no limit.
+  final int _limit;
+  final String? _comment;
+  final MongoCancelToken? _token;
+
+  /// Null after the start.
+  CursorCommand<T>? _first;
+
+  /// The one that has no answer yet.
+  CursorCommand<T>? _running;
+
+  /// The cursor on the server. 0: there is none (any more).
+  int _id = 0;
+  String _namespace = '';
+
+  /// The client closed before the last row: the next batch is an error.
+  bool _isCut = false;
+
+  /// How many rows came, for the [_limit].
+  int _count = 0;
+
+  /// The batches with no row, one after the other.
+  int _empty = 0;
+
+  /// A good server never sends this many.
+  static const int _maxEmpty = 100;
+
+  // ---- batches ----
+
+  /// The cursors that are open on a server, for [closeAll].
+  static final Set<MongoCursor<Object?>> _open = <MongoCursor<Object?>>{};
+
+  /// Closes the cursors of [server]: else the server keeps each one for 10
+  /// minutes.
+  static void closeAll(MongoServer server) {
+    for (MongoCursor<Object?> cursor in _open.toList()) {
+      if (!identical(cursor._server, server)) continue;
+      // one that waits for rows gets them
+      if (cursor._running != null) continue;
+      cursor
+        .._isCut = true
+        .._kill();
+    }
+  }
+
+  CursorCommand<T> _next() {
+    CursorCommand<T>? first = _first;
+    if (first != null) {
+      _first = null;
+      return first;
+    }
+    CursorCommand<T> command = CursorCommand<T>(_codec, Concern.none, _token);
+    _start(command, 'getMore', BsonInt64(_id));
+    BsonWriter out = command.message..writeString('collection', _collection);
+    int size = _batchSize;
+    int left = _limit - _count;
+    if (_limit != 0 && (size == 0 || size > left)) size = left;
+    if (size != 0) out.writeInt('batchSize', size);
+    if (_comment != null) out.writeString('comment', _comment);
+    return command;
+  }
+
+  /// A command on the collection that the server named. It can be another one
+  /// than that of the first command.
+  void _start(Command<Object?> command, String name, BsonValue target) =>
+      command.start(
+        _namespace.substring(0, _namespace.indexOf('.')),
+        name,
+        target,
+      );
+
+  String get _collection => _namespace.substring(_namespace.indexOf('.') + 1);
+
+  /// The next rows. There are more when [_id] is not 0 after it.
+  Future<List<T>> _fetch() async {
+    try {
+      CursorCommand<T> command = _running = _next();
+      Batch<T> batch = await _server.run(command);
+      if (!batch.namespace.contains('.')) {
+        throw const MongoException('the cursor has a bad namespace');
+      }
+      _id = batch.cursor;
+      _namespace = batch.namespace;
+      if (batch.error != null) {
+        Error.throwWithStackTrace(batch.error!, batch.stack!);
+      }
+      List<T> rows = batch.rows;
+      _count += rows.length;
+      _empty = rows.isEmpty ? _empty + 1 : 0;
+      if (_empty > _maxEmpty) {
+        throw const MongoException('the cursor gives no rows, and has no end');
+      }
+      // the server can keep a cursor that is at its limit
+      if (_limit != 0 && _count >= _limit) _kill();
+      _id == 0 ? _open.remove(this) : _open.add(this);
+      return rows;
+    } on Object {
+      _kill();
+      rethrow;
+    } finally {
+      _running = null;
+    }
+  }
+
+  /// Closes the cursor on the server. Nobody waits for the answer: after an
+  /// error the server closes it by itself, but later.
+  void _kill() {
+    _open.remove(this);
+    int id = _id;
+    if (id == 0) return;
+    _id = 0;
+    DocumentCommand command = DocumentCommand(Concern.none, null);
+    _start(command, 'killCursors', BsonString(_collection));
+    command.message
+      ..startArray('cursors')
+      ..writeValue(null, BsonInt64(id))
+      ..end();
+    _server.run(command).ignore();
+  }
+
+  bool get _hasMore => _id != 0 || _isCut;
+
+  // ---- the stream ----
+
+  // With [sync], a listener that is not paused gets each row at once. Else the
+  // rest of the batch waits in the controller.
+  late final StreamController<T> _rows = StreamController<T>(
+    sync: true,
+    onListen: _run,
+    onResume: _resume,
+    onCancel: _leave,
+  );
+
+  /// The listener is gone.
+  bool _isLeft = false;
+
+  /// The listener took all rows while it was paused, see [_resume].
+  bool _waits = false;
+
+  @override
+  StreamSubscription<T> listen(
+    void Function(T row)? onData, {
+    Function? onError,
+    void Function()? onDone,
+    bool? cancelOnError,
+  }) {
+    if (_first == null && !_rows.hasListener) throw _used();
+    return _rows.stream.listen(
+      onData,
+      onError: onError,
+      onDone: onDone,
+      cancelOnError: cancelOnError,
+    );
+  }
+
+  static StateError _used() => StateError('A cursor can be read only once');
+
+  /// All rows. Each batch goes into the list as it is.
+  @override
+  Future<List<T>> toList() async {
+    if (_first == null || _rows.hasListener) throw _used();
+    List<T> all = await _fetch();
+    while (_hasMore) {
+      all.addAll(await _fetch());
+    }
+    return all;
+  }
+
+  Future<void> _run() async {
+    try {
+      do {
+        List<T> rows = await _fetch();
+        if (_isLeft) return _kill();
+        for (T row in rows) {
+          _rows.add(row);
+          // [_leave] closed the cursor
+          if (_isLeft) return;
+        }
+        if (_rows.isPaused && _hasMore) {
+          _waits = true;
+          return;
+        }
+      } while (_hasMore);
+    } on Object catch (error, stack) {
+      if (_isLeft) return;
+      _rows.addError(error, stack);
+    }
+    unawaited(_rows.close());
+  }
+
+  /// The listener took the whole batch: the controller calls this only then.
+  void _resume() {
+    if (!_waits) return;
+    _waits = false;
+    unawaited(_run());
+  }
+
+  void _leave() {
+    _isLeft = true;
+    CursorCommand<T>? running = _running;
+    // Its [_fetch] then closes the cursor.
+    running == null ? _kill() : running.cancel();
+  }
+}
