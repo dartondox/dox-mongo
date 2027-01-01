@@ -52,6 +52,15 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>>
     'postBatchResumeToken',
   ]);
 
+  /// Gets a [cancel] first. True: it cares for it, and the command goes on.
+  bool Function()? onCancel;
+
+  @override
+  void cancel({bool soft = false}) {
+    if (!done.isCompleted && (onCancel?.call() ?? false)) return;
+    super.cancel(soft: soft);
+  }
+
   Batch<T>? _batch;
 
   @override

@@ -112,6 +112,7 @@ final class MongoChangeStream<T> extends MongoCursor<MongoChange<T>> {
     CursorCommand<MongoChange<T>> command =
         CursorCommand<MongoChange<T>>(_codec, Concern.read, _token)
           ..retry = Retry.read
+          ..onCancel = _stop
           ..start(_database, 'aggregate', _target);
     BsonWriter out = command.message
       ..startArray('pipeline')
@@ -200,12 +201,12 @@ final class MongoChangeStream<T> extends MongoCursor<MongoChange<T>> {
           if (_cluster.isClosed && isOpen) return _closed();
           List<MongoChange<T>> rows = await super._fetch();
           if (isNext) _resumes = 0;
-          if (!isOpen) _ready.complete();
+          if (!_ready.isCompleted) _ready.complete();
           return rows;
         } on Object catch (error, stack) {
           if (_first == null) {
             if (_cluster.isClosed && isOpen) return _closed();
-            if (!isOpen) _ready.completeError(error, stack);
+            if (!_ready.isCompleted) _ready.completeError(error, stack);
             rethrow;
           }
         }
@@ -257,13 +258,31 @@ final class MongoChangeStream<T> extends MongoCursor<MongoChange<T>> {
   /// knows. It has an answer soon, and then [_run] closes the cursor.
   @override
   void _leave() {
+    if (_isLeft) return;
     CursorCommand<MongoChange<T>>? running = _running;
     if (running == null || _id != 0 || running.sentOn == null) {
       return super._leave();
     }
     _isLeft = true;
-    Timer limit = Timer(Cluster.shortLimit, running.cancel);
+    Timer limit = Timer(Cluster.shortLimit, _giveUp);
     running.done.future.whenComplete(limit.cancel).ignore();
+  }
+
+  void _giveUp() => _running
+    ?..onCancel = null
+    ..cancel();
+
+  /// The token of the app stops an `aggregate`. The listener gets its error now,
+  /// and the command goes on as in [_leave].
+  bool _stop() {
+    if (_running?.sentOn == null) return false;
+    if (_isLeft) return true;
+    _leave();
+    const MongoCancelledException error = MongoCancelledException();
+    if (!_ready.isCompleted) _ready.completeError(error);
+    _rows.addError(error);
+    unawaited(_rows.close());
+    return true;
   }
 
   // ---- the resume token ----

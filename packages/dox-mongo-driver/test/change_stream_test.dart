@@ -165,11 +165,20 @@ void main() {
 
   /// [hung]: the port of a server that hung. It can not get the `killCursors`,
   /// so a cursor there stays until the server closes it by itself.
-  Future<void> noCursor(String name, {int? hung}) => until(
-    () async =>
-        !(await cursors(name))
-            .any((BsonDocument c) => !c.getString('host').endsWith(':$hung')),
-  );
+  Future<void> noCursor(String name, {int? hung}) async {
+    List<BsonDocument> left = <BsonDocument>[];
+    try {
+      await until(() async {
+        left = <BsonDocument>[
+          for (BsonDocument one in await cursors(name))
+            if (!one.getString('host').endsWith(':$hung')) one,
+        ];
+        return left.isEmpty;
+      });
+    } on StateError {
+      fail('still open: ${left.map(_describe).join(', ')}');
+    }
+  }
 
   group('the events', () {
     test('of each type', () async {
@@ -594,6 +603,55 @@ void main() {
       }
     });
 
+    for (bool isResume in <bool>[false, true]) {
+      String first = isResume ? 'of a resume' : 'of the start';
+      test('a token leaves no cursor, before the answer $first', () async {
+        String name = await collection();
+        int primary = await set.primary();
+        Proxy slow = await Proxy.start(
+          '127.0.0.1',
+          primary,
+          delay: const Duration(milliseconds: 200),
+        );
+        addTearDown(slow.stop);
+        MongoClient other = MongoClient.open(
+          set
+              .urlOf(primary, 'appName=slow$isResume')
+              .replaceFirst(':$primary', ':${slow.port}'),
+        );
+        addTearDown(other.close);
+        // a connection is there, so the command goes out at once
+        await rows(name, other).findOne(all);
+        if (isResume) {
+          await set.commandOn(
+            primary,
+            '{"configureFailPoint":"failCommand","mode":{"times":1},"data":'
+            '{"failCommands":["getMore"],"appName":"slow$isResume",'
+            '"errorCode":91}}',
+          );
+        }
+        MongoCancelToken token = MongoCancelToken();
+        Listener<BsonDocument> got = Listener<BsonDocument>(
+          rows(name, other).watch(cancelToken: token),
+        );
+        await until(() async => stages(other).length == (isResume ? 2 : 1));
+        // the server has the command, and the proxy holds its answer
+        await until(() async => (await cursors(name)).isNotEmpty);
+        Stopwatch time = Stopwatch()..start();
+        token.cancel();
+        await got.done;
+        expect(time.elapsedMilliseconds, lessThan(100));
+        expect(got.errors.single, isA<MongoCancelledException>());
+        if (!isResume) {
+          await expectLater(
+            got.stream.ready,
+            throwsA(isA<MongoCancelledException>()),
+          );
+        }
+        await noCursor(name);
+      });
+    }
+
     test('a cancel right after the listen leaves no cursor', () async {
       String name = await collection();
       // a connection is there, so the command goes out at once
@@ -813,6 +871,18 @@ void main() {
       );
     });
   });
+}
+
+/// A cursor of `$currentOp`, for the text of an error.
+String _describe(BsonDocument left) {
+  BsonDocument cursor = left.getDocument('cursor');
+  return '${left.getString('type')} ${left.getString('host')} '
+      // null: no command uses it now
+      'command: ${left.getDocumentOrNull('command')?.toExtendedJson()}, '
+      'batches: ${cursor.getInt('nBatchesReturned')}, '
+      'made: ${cursor['createdDate']}, used: ${cursor['lastAccessDate']}, '
+      'now: ${DateTime.now().toUtc()}, '
+      'by: ${cursor.getDocumentOrNull('originatingCommand')?.names.first}';
 }
 
 /// What a [Watcher] in a new isolate says.
