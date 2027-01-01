@@ -12,10 +12,9 @@ final class _ExtendedJson {
     return out.toString();
   }
 
+  /// [depth] is the count of documents and arrays around [value].
   void _write(StringBuffer out, BsonValue value, int depth) {
-    if (depth > _maxDepth) {
-      throw const BsonException('The document has more than $_maxDepth levels');
-    }
+    if (value is BsonDocument || value is BsonArray) _checkDepth(depth);
     switch (value) {
       case BsonDocument():
         out.write('{');
@@ -34,7 +33,7 @@ final class _ExtendedJson {
         out.write(']');
       case BsonCodeWithScope(:String code, :BsonDocument scope):
         out.write('{"\$code":${jsonEncode(code)},"\$scope":');
-        _write(out, scope, depth + 1);
+        _write(out, scope, depth);
         out.write('}');
       case BsonString(:String value):
         out.write(jsonEncode(value));
@@ -98,15 +97,23 @@ final class _ExtendedJson {
     return '"${millis % 1000 == 0 ? text.replaceFirst('.000', '') : text}"';
   }
 
+  /// For a document or an array with [depth] of them around it.
+  static void _checkDepth(int depth) {
+    if (depth >= _maxDepth) {
+      throw const BsonException('The document has more than $_maxDepth levels');
+    }
+  }
+
   static BsonDocument parse(String text) {
     // jsonDecode throws a FormatException for text that is not JSON
     if (jsonDecode(text) case Map<String, dynamic> json) {
-      return _document(json, 1);
+      return _document(json, 0);
     }
     throw const BsonException('The Extended JSON is not an object');
   }
 
   static BsonDocument _document(Map<String, dynamic> json, int depth) {
+    _checkDepth(depth);
     BsonDocument document = BsonDocument();
     for (MapEntry<String, dynamic> field in json.entries) {
       _checkNoZero(field.key, 'a field name');
@@ -117,9 +124,7 @@ final class _ExtendedJson {
   }
 
   static BsonValue _value(Object? json, int depth) {
-    if (depth > _maxDepth) {
-      throw const BsonException('The JSON has more than $_maxDepth levels');
-    }
+    if (json is List<dynamic>) _checkDepth(depth);
     return switch (json) {
       null => const BsonNull(),
       bool() => BsonBool(json),
@@ -231,7 +236,7 @@ final class _ExtendedJson {
       switch (json) {
         {r'$code': String code, r'$scope': Map<String, dynamic> scope}
             when json.length == 2 =>
-          BsonCodeWithScope(code, _document(scope, depth + 1)),
+          BsonCodeWithScope(code, _document(scope, depth)),
         _ => null,
       };
 
@@ -245,18 +250,22 @@ final class _ExtendedJson {
     r'(Z|[+-][0-9]{2}:?[0-9]{2})$',
   );
 
+  static bool _isNumber(RegExp form, String text) =>
+      text.length <= _longestNumber && form.hasMatch(text);
+
   /// `int.tryParse` alone also takes spaces and hex.
   static int? _int(String text) =>
-      _whole.hasMatch(text) ? int.tryParse(text) : null;
+      _isNumber(_whole, text) ? int.tryParse(text) : null;
 
   static BsonValue? _double(String text) => switch (text) {
     'NaN' => const BsonDouble(double.nan),
     'Infinity' => const BsonDouble(double.infinity),
     '-Infinity' => const BsonDouble(double.negativeInfinity),
-    _ => _number.hasMatch(text) ? BsonDouble(double.parse(text)) : null,
+    _ => _isNumber(_number, text) ? BsonDouble(double.parse(text)) : null,
   };
 
   static BsonValue? _time(String text) {
+    if (text.length > _longestNumber) return null;
     String? clock = _rfc3339.firstMatch(text)?[1];
     if (clock == null) return null;
     // DateTime.parse makes the 1st of March of a 30th of February

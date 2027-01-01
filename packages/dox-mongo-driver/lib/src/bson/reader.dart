@@ -39,6 +39,11 @@ final class BsonFields {
 /// It starts in the document. A value that you do not read is skipped by the
 /// next [next]. Bad data is a [BsonException], and so is a value of another
 /// type: the text has the name of the field.
+///
+/// You can go on after an error in a value (a wrong type, text that is not
+/// UTF-8, an error in a document that [readValue] reads): [next] goes to the
+/// field after it. After a wrong length or an unknown type nobody knows where
+/// the next field is: then [next] throws the same error each time.
 final class BsonReader {
   /// For the document that starts at [start]. It can end before [end].
   BsonReader(Uint8List bytes, {int start = 0, int? end})
@@ -46,7 +51,8 @@ final class BsonReader {
       _data = ByteData.sublistView(bytes),
       _at = start,
       _end = RangeError.checkValidRange(start, end, bytes.length) {
-    _end = _documentEnd();
+    // no name yet: the zero at the end is the empty text
+    _nameAt = _end = _documentEnd();
     _at += 4;
   }
 
@@ -60,14 +66,16 @@ final class BsonReader {
 
   /// The type of the field that was not read yet. 0: there is none.
   int _type = 0;
+
+  /// Where the name of this field starts. It ends with a zero.
   int _nameAt = 0;
-  int _nameEnd = 0;
 
   /// The place in [BsonFields] after the last name: documents of a collection
   /// mostly have their fields in the same order.
   int _expected = 0;
 
-  /// The [_end] and the [_expected] of each document around this one.
+  /// The [_end], the [_expected] and the [_nameAt] of each document around
+  /// this one.
   final List<int> _outer = <int>[];
 
   /// Goes to the next field of this document, or the next item of this array.
@@ -116,12 +124,13 @@ final class BsonReader {
     int end = _end;
     for (int at = _at; at < end; at++) {
       if (bytes[at] == 0) {
-        _nameEnd = at;
         _at = at + 1;
         return;
       }
     }
+    // back to its type: the next call ends here again
     _type = 0;
+    _at--;
     throw const BsonException('The BSON ends in the name of a field');
   }
 
@@ -134,13 +143,23 @@ final class BsonReader {
     for (int i = 0; i < n; i++) {
       if (bytes[at + i] != name[i]) return false;
     }
-    _nameEnd = at + n - 1;
     _at = at + n;
     return true;
   }
 
-  /// The name of this field. An item of an array has its index here.
+  /// The name of this field, also after its value was read or after [end].
+  /// Empty before the first [next]. An item of an array has its index here.
   String get name => _textOf(_nameAt, _nameEnd);
+
+  /// There is always a zero: at the end of the document.
+  int get _nameEnd {
+    Uint8List bytes = _bytes;
+    int at = _nameAt;
+    while (bytes[at] != 0) {
+      at++;
+    }
+    return at;
+  }
 
   /// The name for the text of an error, also when it is bad.
   String get _label =>
@@ -172,8 +191,7 @@ final class BsonReader {
       case 0x08:
         _take(1);
       case 0x0B:
-        _zeroText();
-        _zeroText();
+        _at = _afterZero(_afterZero(_at));
       case 0x0C:
         _take(16 + _length(1));
       case 0x0F:
@@ -207,7 +225,7 @@ final class BsonReader {
     throw _wrong('an int');
   }
 
-  /// Also reads an int.
+  /// Also reads an int. One over 2^53 becomes the nearest double.
   double readDouble() {
     if (_type == 0x01) return _data.getFloat64(_take(8), Endian.little);
     if (_type == 0x10 || _type == 0x12) return readInt().toDouble();
@@ -263,9 +281,11 @@ final class BsonReader {
   /// This document with all its values.
   BsonDocument readDocument() {
     startDocument();
-    BsonDocument document = _rest();
-    end();
-    return document;
+    try {
+      return _rest();
+    } finally {
+      end();
+    }
   }
 
   /// The fields that are left in this document.
@@ -279,12 +299,15 @@ final class BsonReader {
 
   BsonArray readArray() {
     startArray();
-    BsonArray array = BsonArray();
-    while (next()) {
-      array.values.add(readValue());
+    try {
+      BsonArray array = BsonArray();
+      while (next()) {
+        array.values.add(readValue());
+      }
+      return array;
+    } finally {
+      end();
     }
-    end();
-    return array;
   }
 
   /// The value, whatever its type is.
@@ -315,13 +338,15 @@ final class BsonReader {
         _type = 0;
         return const BsonNull();
       case BsonType.regex:
-        String pattern = _zeroText();
-        String options = _zeroText();
-        _type = 0;
-        return BsonRegex(pattern, options);
+        int start = _at;
+        // over all of it first: an error in a text leaves the reader after it
+        skip();
+        int middle = _afterZero(start);
+        return BsonRegex(_textOf(start, middle - 1), _textOf(middle, _at - 1));
       case BsonType.dbPointer:
-        String namespace = _text();
-        return BsonDbPointer(namespace, _id());
+        int length = _length(1);
+        int start = _take(16 + length) + 4;
+        return BsonDbPointer(_lengthText(start, length), _idAt(start + length));
       case BsonType.code:
         return BsonCode(_text());
       case BsonType.symbol:
@@ -358,13 +383,14 @@ final class BsonReader {
   }
 
   void _enter() {
-    if (_outer.length >= 2 * (_maxDepth - 1)) {
+    if (_outer.length >= 3 * (_maxDepth - 1)) {
       throw const BsonException('The BSON has more than $_maxDepth levels');
     }
     int end = _documentEnd();
     _outer
       ..add(_end)
-      ..add(_expected);
+      ..add(_expected)
+      ..add(_nameAt);
     _end = end;
     _expected = 0;
     _at += 4;
@@ -376,6 +402,7 @@ final class BsonReader {
     if (_outer.isEmpty) throw StateError('This is the outer document');
     _at = _end + 1;
     _type = 0;
+    _nameAt = _outer.removeLast();
     _expected = _outer.removeLast();
     _end = _outer.removeLast();
   }
@@ -415,7 +442,11 @@ final class BsonReader {
   /// A text with its length before, and a zero after that is not in it.
   String _text() {
     int length = _length(1);
-    int at = _take(4 + length) + 4;
+    return _lengthText(_take(4 + length) + 4, length);
+  }
+
+  /// The text at [at]. Its [length] is checked, and counts the zero.
+  String _lengthText(int at, int length) {
     int end = at + length - 1;
     if (_bytes[end] != 0) {
       throw BsonException('The text "$_label" has a wrong length');
@@ -423,19 +454,17 @@ final class BsonReader {
     return _textOf(at, end);
   }
 
-  /// A text with only a zero after it.
-  String _zeroText() {
-    int at = _at;
-    int end = _bytes.indexOf(0, at);
-    if (end < 0 || end >= _end) throw _cutOff();
-    _at = end + 1;
-    return _textOf(at, end);
+  /// The place after the next zero from [at] on.
+  int _afterZero(int at) {
+    int zero = _bytes.indexOf(0, at);
+    if (zero < 0 || zero >= _end) throw _cutOff();
+    return zero + 1;
   }
 
-  ObjectId _id() {
-    int at = _take(12);
-    return ObjectId._(_data.getInt64(at), _data.getUint32(at + 8));
-  }
+  ObjectId _id() => _idAt(_take(12));
+
+  ObjectId _idAt(int at) =>
+      ObjectId._(_data.getInt64(at), _data.getUint32(at + 8));
 
   BsonBinary _binary() {
     if (_type != 0x05) throw _wrong('binary');
@@ -455,17 +484,25 @@ final class BsonReader {
 
   BsonCodeWithScope _codeWithScope() {
     int length = _length(14);
-    if (length > _end - _at) throw _cutOff();
-    int end = _at + length;
-    _at += 4;
-    String code = _text();
-    _enter();
-    if (_end + 1 != end) {
-      throw const BsonException('The BSON has code with a wrong length');
+    int start = _take(length);
+    int after = _at;
+    _at = start + 4;
+    try {
+      String code = _text();
+      if (_documentEnd() + 1 != after) {
+        throw const BsonException('The BSON has code with a wrong length');
+      }
+      _enter();
+      try {
+        return BsonCodeWithScope(code, _rest());
+      } finally {
+        end();
+      }
+    } finally {
+      // an error leaves the reader after the value
+      _at = after;
+      _type = 0;
     }
-    BsonDocument scope = _rest();
-    this.end();
-    return BsonCodeWithScope(code, scope);
   }
 
   /// From this length, dox_convert is faster with UTF-8 than the SDK, and then

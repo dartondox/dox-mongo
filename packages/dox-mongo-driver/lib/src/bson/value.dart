@@ -50,12 +50,16 @@ final class BsonString extends BsonValue {
   String toString() => value;
 }
 
+void _checkSubtype(int subtype) {
+  if (subtype < 0 || subtype > 255) {
+    throw BsonException('The subtype $subtype is not from 0 to 255');
+  }
+}
+
 /// Bytes, with a [subtype] that says what they are (0: just bytes).
 final class BsonBinary extends BsonValue {
   BsonBinary(this.bytes, {this.subtype = 0}) : super._() {
-    if (subtype < 0 || subtype > 255) {
-      throw BsonException('The subtype $subtype is not from 0 to 255');
-    }
+    _checkSubtype(subtype);
   }
 
   /// A UUID from its text, eg. `73ffd264-44b3-4c69-90e8-e7d1dfc035d4`.
@@ -168,14 +172,21 @@ final class BsonNull extends BsonValue {
 /// A regular expression for the server.
 final class BsonRegex extends BsonValue {
   /// [options] are letters, eg. `i` for any case. They are put in the order of
-  /// the alphabet, as the server wants it.
+  /// the alphabet, as the server wants it. More than 32 are a
+  /// [BsonException]: the server knows only a few.
   BsonRegex(this.pattern, [String options = ''])
-    : options = options.length < 2
-          ? options
-          : (options.split('')..sort()).join(),
+    : options = _sorted(options),
       super._() {
     _checkNoZero(pattern, 'a regex');
     _checkNoZero(options, 'the options of a regex');
+  }
+
+  static String _sorted(String options) {
+    if (options.length < 2) return options;
+    if (options.length > 32) {
+      throw const BsonException('A regex has 32 options at most');
+    }
+    return (options.split('')..sort()).join();
   }
 
   final String pattern;
@@ -252,6 +263,8 @@ final class BsonSymbol extends BsonValue {
 }
 
 /// An old type of MongoDB: JavaScript code with the values of its variables.
+///
+/// `==` is true only for the same object, as for a [BsonDocument].
 final class BsonCodeWithScope extends BsonValue {
   const BsonCodeWithScope(this.code, this.scope) : super._();
 

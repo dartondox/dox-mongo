@@ -83,6 +83,23 @@ bool _readAll(Uint8List bytes) {
 
 void main() {
   group('BsonWriter', () {
+    test('can start with no room', () {
+      BsonWriter writer = BsonWriter(0)..writeDocument(null, _big());
+      expect(writer.toBytes(), _big().toBytes());
+    });
+
+    test('a subtype must fit in its byte', () {
+      for (int subtype in <int>[-1, 256, 300]) {
+        BsonWriter writer = BsonWriter()..startDocument();
+        expect(
+          () => writer.writeBinary('a', Uint8List(1), subtype: subtype),
+          _error('$subtype'),
+        );
+        writer.end();
+        expect(writer.toBytes(), BsonDocument().toBytes());
+      }
+    });
+
     test('writes the same bytes as a document, with no document', () {
       BsonWriter writer = BsonWriter(1);
       // the header of a message comes before
@@ -212,7 +229,7 @@ void main() {
   });
 
   group('BsonReader', () {
-    test('numbers change their type only when nothing is lost', () {
+    test('a double reads as an int only when it is one', () {
       expect(_one(const BsonDouble(3)).readInt(), 3);
       expect(_one(const BsonDouble(-9223372036854775808)).readInt(), -1 << 63);
       expect(_one(BsonInt32(3)).readDouble(), 3.0);
@@ -225,6 +242,44 @@ void main() {
       ]) {
         expect(() => _one(BsonDouble(value)).readInt(), _error('"a"'));
       }
+    });
+
+    test('an int reads as the nearest double, over 2^53 not exactly', () {
+      const int big = (1 << 53) + 1;
+      expect(_one(const BsonInt64(big)).readDouble(), 9007199254740992.0);
+      expect(
+        (BsonDocument()..setInt('a', big)).getDouble('a'),
+        9007199254740992.0,
+      );
+    });
+
+    test('the name is the one of the field after a nested value too', () {
+      BsonDocument inner = BsonDocument()..setInt('inner', 1);
+      BsonReader reader = BsonReader(
+        (BsonDocument()
+              ..setDocument('a', inner)
+              ..setArray('b', BsonArray(<BsonValue>[inner]))
+              ..set('c', BsonCodeWithScope('f()', inner))
+              ..setDocument('d', inner))
+            .toBytes(),
+      );
+      expect(reader.name, '');
+      reader.next();
+      reader.readDocument();
+      expect(reader.name, 'a');
+      reader.next();
+      reader.readArray();
+      expect(reader.name, 'b');
+      reader.next();
+      reader.readValue();
+      expect(reader.name, 'c');
+      reader.nextField(BsonFields(<String>['d']));
+      reader.startDocument();
+      expect(reader.name, 'd');
+      reader.next();
+      expect(reader.name, 'inner');
+      reader.end();
+      expect(reader.name, 'd');
     });
 
     test('a wrong type is an error with the name', () {
@@ -349,6 +404,77 @@ void main() {
       int at = bytes.indexOf(0x78) - 4;
       bytes[at] = 6;
       expect(() => BsonDocument.fromBytes(bytes), throwsFormatException);
+    });
+
+    test('a name that is cut off is the same error each time', () {
+      Uint8List bytes = (BsonDocument()..setNull('name')).toBytes();
+      bytes[bytes.length - 2] = 0x61;
+      BsonReader reader = BsonReader(bytes);
+      BsonFields fields = BsonFields(<String>['x']);
+      for (int i = 0; i < 3; i++) {
+        expect(reader.next, _error('name of a field'));
+        expect(() => reader.nextField(fields), _error('name of a field'));
+        expect(reader.name, 'namea');
+      }
+    });
+
+    test('after a bad value, the next field is the right one', () {
+      BsonDocument bad = BsonDocument()..setString('x', 'BAD');
+      for (BsonValue value in <BsonValue>[
+        const BsonString('BAD'),
+        const BsonCode('BAD'),
+        const BsonSymbol('BAD'),
+        BsonDbPointer('BAD', ObjectId.parse('0' * 24)),
+        BsonRegex('BAD', 'i'),
+        BsonRegex('a', 'ABD'),
+        BsonCodeWithScope('BAD', BsonDocument()),
+        BsonCodeWithScope('a', bad),
+        bad,
+        BsonDocument()..setDocument('y', bad),
+        BsonArray(<BsonValue>[bad, BsonInt32(1)]),
+      ]) {
+        Uint8List bytes = BsonDocument(<(String, BsonValue)>[
+          ('a', value),
+          ('b', BsonInt32(7)),
+        ]).toBytes();
+        bytes[bytes.indexOf(0x42)] = 0xE9;
+        for (bool read in <bool>[true, false]) {
+          BsonReader reader = BsonReader(bytes)..next();
+          if (read) expect(reader.readValue, _error('UTF-8'));
+          expect(reader.next(), isTrue, reason: '${value.type} $read');
+          expect(reader.name, 'b');
+          expect(reader.readInt(), 7);
+          expect(reader.next(), isFalse);
+        }
+      }
+    });
+
+    test('a value with a wrong length is the same error each time', () {
+      for (BsonValue value in <BsonValue>[
+        const BsonString('a'),
+        BsonDbPointer('a', ObjectId.parse('0' * 24)),
+        BsonCodeWithScope('a', BsonDocument()),
+        BsonDocument(),
+      ]) {
+        Uint8List bytes = BsonDocument(<(String, BsonValue)>[('a', value)])
+            .toBytes();
+        ByteData.sublistView(bytes).setInt32(7, 1000, Endian.little);
+        BsonReader reader = BsonReader(bytes)..next();
+        for (int i = 0; i < 3; i++) {
+          expect(reader.readValue, _error('wrong length'));
+          expect(reader.next, _error('wrong length'));
+        }
+      }
+      // a regex with no end: its last zero is the one of the document
+      Uint8List bytes = BsonDocument(<(String, BsonValue)>[
+        ('a', BsonRegex('bc', 'i')),
+      ]).toBytes();
+      bytes[bytes.length - 2] = 0x69;
+      BsonReader reader = BsonReader(bytes)..next();
+      for (int i = 0; i < 3; i++) {
+        expect(reader.readValue, _error('wrong length'));
+        expect(reader.next, _error('wrong length'));
+      }
     });
 
     test('the end of the range is a limit', () {

@@ -120,6 +120,21 @@ void main() {
       expect(Decimal128.parse('1${'0' * 40}').toString(), '1.${'0' * 33}E+40');
     });
 
+    test('a very long text', () {
+      for (String text in <String>['1', '0', '0.']) {
+        expect(
+          () => Decimal128.parse(text.padRight(5000000, '0')),
+          throwsFormatException,
+        );
+      }
+      // the longest numbers that fit, with all their zeros
+      expect(
+        Decimal128.parse('1${'0' * 6144}'),
+        Decimal128.parse('1E+6144'.replaceFirst('1', '1.${'0' * 33}')),
+      );
+      expect(Decimal128.parse('0.${'0' * 6175}1'), Decimal128.parse('1E-6176'));
+    });
+
     test('equality is of the digits', () {
       expect(Decimal128.parse('2.0'), Decimal128.parse('2.0'));
       expect(Decimal128.parse('2.0'), isNot(Decimal128.parse('2.00')));
@@ -157,6 +172,13 @@ void main() {
         }
         expect(a[i].hashCode, b[i].hashCode);
       }
+    });
+
+    test('a regex with very long options is refused at once', () {
+      Stopwatch watch = Stopwatch()..start();
+      expect(() => BsonRegex('a', 'i' * (16 << 20)), throwsFormatException);
+      expect(watch.elapsedMilliseconds, lessThan(200));
+      expect(BsonRegex('a', 'xusmli').options, 'ilmsux');
     });
 
     test('a value that BSON can not have', () {
@@ -320,6 +342,69 @@ void main() {
       }
       expect(() => BsonDocument.fromExtendedJson('[1]'), throwsFormatException);
       expect(() => BsonDocument.fromExtendedJson('{'), throwsFormatException);
+    });
+
+    test('has the same limit of levels as the bytes, in both directions', () {
+      for (BsonValue value in <BsonValue>[
+        BsonInt32(1),
+        ObjectId(),
+        const BsonCode('a'),
+        BsonTimestamp(1, 2),
+      ]) {
+        for (bool lists in <bool>[false, true]) {
+          // 249 levels, and the document around them
+          BsonValue inner = value;
+          for (int i = 0; i < 249; i++) {
+            inner = lists
+                ? BsonArray(<BsonValue>[inner])
+                : (BsonDocument()..set('a', inner));
+          }
+          BsonDocument most = BsonDocument()..set('a', inner);
+          Uint8List bytes = most.toBytes();
+          expect(BsonDocument.fromBytes(bytes).toBytes(), bytes);
+          for (bool canonical in <bool>[true, false]) {
+            String json = most.toExtendedJson(canonical: canonical);
+            expect(BsonDocument.fromExtendedJson(json).toBytes(), bytes);
+          }
+          BsonDocument over = BsonDocument()..set('a', most);
+          expect(over.toBytes, throwsFormatException);
+          expect(over.toExtendedJson, throwsFormatException);
+        }
+      }
+    });
+
+    test('the scope of code is one level', () {
+      BsonDocument document = BsonDocument();
+      for (int i = 0; i < 249; i++) {
+        document = BsonDocument()..set('a', BsonCodeWithScope('f', document));
+      }
+      Uint8List bytes = document.toBytes();
+      expect(BsonDocument.fromBytes(bytes).toBytes(), bytes);
+      expect(
+        BsonDocument.fromExtendedJson(document.toExtendedJson()).toBytes(),
+        bytes,
+      );
+      document = BsonDocument()..set('a', BsonCodeWithScope('f', document));
+      expect(document.toBytes, throwsFormatException);
+      expect(document.toExtendedJson, throwsFormatException);
+    });
+
+    test('numbers and dates with millions of digits', () {
+      String digits = '1' * 5000000;
+      for (String value in <String>[
+        '{"\$numberInt": "$digits"}',
+        '{"\$numberLong": "$digits"}',
+        '{"\$numberDouble": "$digits"}',
+        '{"\$numberDecimal": "$digits"}',
+        '{"\$date": {"\$numberLong": "$digits"}}',
+        '{"\$date": "2027-01-01T00:00:00.${digits}Z"}',
+      ]) {
+        expect(
+          () => BsonDocument.fromExtendedJson('{"a": $value}'),
+          throwsFormatException,
+          reason: value.substring(0, 20),
+        );
+      }
     });
 
     test('200 levels are fine, and very many are an error', () {
