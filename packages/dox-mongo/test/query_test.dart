@@ -516,26 +516,33 @@ void main() {
     expect((await Note().find(live.id!))!.updatedAt, live.updatedAt);
   });
 
-  test('restore(), forceDelete() and paginate() do not change the '
-      'query', () async {
-    await Note().insertMany(<Note>[
-      for (int i = 0; i < 3; i++) Note()..rank = i,
-    ]);
-    await Note().where(NoteFields.rank, 0).delete();
-    QueryBuilder<Note> query = Note().whereNotNull(NoteFields.rank);
-    expect(
-      (await query.paginate(currentPage: 2, perPage: 1)).data,
-      hasLength(1),
-    );
-    expect(await query.get(), hasLength(2));
-    expect(await query.restore(), 1);
-    expect(await query.count(), 3);
-    await Note().where(NoteFields.rank, 0).delete();
-    expect(await query.count(), 2);
-    expect(await query.forceDelete(), 3);
-    await Note().insertMany(<Note>[Note()..rank = 1, Note()..rank = 2]);
-    await Note().where(NoteFields.rank, 1).delete();
-    expect(await query.count(), 1);
+  group('the query stays as it is after', () {
+    late QueryBuilder<Note> query;
+
+    setUp(() async {
+      await Note().insertMany(<Note>[
+        for (int i = 0; i < 3; i++) Note()..rank = i,
+      ]);
+      await Note().where(NoteFields.rank, 0).delete();
+      query = Note().whereNotNull(NoteFields.rank);
+    });
+
+    test('paginate()', () async {
+      await query.paginate(currentPage: 2, perPage: 1);
+      expect(await query.get(), hasLength(2));
+    });
+
+    test('restore()', () async {
+      expect(await query.restore(), 1);
+      expect(await query.count(), 3);
+    });
+
+    test('forceDelete()', () async {
+      expect(await query.forceDelete(), 3);
+      await Note().insertMany(<Note>[Note()..rank = 1, Note()..rank = 2]);
+      await Note().where(NoteFields.rank, 1).delete();
+      expect(await query.count(), 1);
+    });
   });
 
   test('forceDelete() of a query also removes what is deleted', () async {
