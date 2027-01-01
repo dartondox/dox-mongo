@@ -99,6 +99,9 @@ final class Cluster extends WatchListener {
       );
     }
     _know(topology);
+    for (ServerState server in topology.servers) {
+      if (server.isHung) _servers[server.host]!.interrupt();
+    }
     _sendWaiting();
   }
 
@@ -289,6 +292,7 @@ final class Cluster extends WatchListener {
     command
       ..failure = rules.failure
       ..attempt += 1
+      ..wasTried = command.wasTried || !rules.isOverload
       ..reset()
       ..waits = true;
     Duration pause = rules.pause;

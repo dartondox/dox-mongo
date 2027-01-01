@@ -266,6 +266,10 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
   /// The most of them. More when the server has too much to do.
   int maxAttempts = 1;
 
+  /// An attempt before this one had an error of another kind than too much to
+  /// do, so the server can have done it.
+  bool wasTried = false;
+
   /// The error for the app when no retry works.
   MongoException? failure;
 
@@ -348,7 +352,6 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
         throw const MongoException('a transaction needs a replica set');
       }
       _isFirst = true;
-      lease.number++;
       session.step = TransactionStep.running;
     }
     out.writeValue('txnNumber', BsonInt64(lease.number));
@@ -361,7 +364,7 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
     if (retry == Retry.end) {
       _writeConcern(
         out,
-        session.endConcern(settings.writeConcern, isRetry: attempt > 0),
+        session.endConcern(settings.writeConcern, isRetry: wasTried),
       );
     }
   }
@@ -454,6 +457,15 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
     to.outData.setInt32(body, to.len - body, Endian.little);
     id = OpMsg.finish(to, start: start);
     sentOn = to;
+    assert(_show(Uint8List.sublistView(to.out, start, to.len)));
+  }
+
+  /// For the tests: gets the message of each command that goes out. Only with asserts on.
+  static void Function(Cluster cluster, Uint8List message)? onSend;
+
+  bool _show(Uint8List bytes) {
+    onSend?.call(cluster, bytes);
+    return true;
   }
 
   // ---- the answer ----

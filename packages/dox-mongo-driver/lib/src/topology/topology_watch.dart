@@ -203,9 +203,12 @@ final class TopologyWatch extends Watch implements MonitorOwner {
       _topology = _topology.update(_numbered(server));
     } else {
       _change(next.update(_numbered(next[error.host]!)));
-      error.isState
-          ? _monitors[error.host]?.request()
-          : _monitors[error.host]?.cancel();
+      ServerMonitor? monitor = _monitors[error.host];
+      // A state with no version can be the one that the monitor knows: then the
+      // server has no news for the check that runs, and it would take until the
+      // next heartbeat.
+      if (!error.isState || error.version == null) monitor?.cancel();
+      if (error.isState) monitor?.request();
     }
     _publish();
   }

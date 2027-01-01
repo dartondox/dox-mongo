@@ -43,7 +43,6 @@ final class SessionState {
     isEnded = true;
     ServerSession? server = _server;
     if (server != null) cluster.giveSession(server);
-    _server = null;
   }
 
   /// Throws when a command of [other] can not use it.
@@ -101,11 +100,12 @@ final class SessionState {
     _writeConcern = writeConcern;
     _maxCommitTime = maxCommitTime;
     _commitsAgain = false;
+    server.number++;
     step = TransactionStep.starting;
   }
 
-  /// The write concern of a commit or an abort. [isRetry]: it was sent before.
-  /// Then it must wait for most of the servers: else a new primary can say that
+  /// The write concern of a commit or an abort. [isRetry]: the server can have
+  /// done it already. Then it must wait for most of the servers: else a new primary can say that
   /// it is done, and lose it.
   WriteConcern endConcern(WriteConcern ofClient, {required bool isRetry}) {
     WriteConcern concern = _writeConcern ?? ofClient;

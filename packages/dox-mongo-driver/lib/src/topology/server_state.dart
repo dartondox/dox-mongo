@@ -77,6 +77,7 @@ final class ServerState {
     this.error,
     this.topologyVersion,
     this.number = 0,
+    this.isHung = false,
   }) : kind = ServerKind.unknown,
        hello = null,
        setName = null,
@@ -102,6 +103,7 @@ final class ServerState {
     required this.roundTrip,
     required this.number,
   }) : error = null,
+       isHung = false,
        topologyVersion = TopologyVersion.of(hello['topologyVersion']),
        setName = hello.getStringOrNull('setName'),
        setVersion = hello.getIntOrNull('setVersion'),
@@ -147,6 +149,10 @@ final class ServerState {
   final BsonDocument? hello;
 
   final String? error;
+
+  /// It took the question and gave no answer in time, so the commands that wait
+  /// there get none either.
+  final bool isHung;
   final TopologyVersion? topologyVersion;
   final String? setName;
   final int? setVersion;
@@ -237,6 +243,7 @@ final class ServerState {
             error: error,
             topologyVersion: topologyVersion,
             number: number,
+            isHung: isHung,
           )
         : ServerState.fromHello(
             host,
@@ -263,6 +270,7 @@ final class ServerState {
         ..writeInt('trip', roundTrip);
     } else {
       if (error != null) out.writeString('error', error!);
+      if (isHung) out.writeBool('isHung', true);
       topologyVersion?.write(out);
     }
     out.end();
@@ -277,6 +285,7 @@ final class ServerState {
             error: from.getStringOrNull('error'),
             topologyVersion: TopologyVersion.of(from['topologyVersion']),
             number: from.getInt('number'),
+            isHung: from['isHung'] != null,
           )
         : ServerState.fromHello(
             host,

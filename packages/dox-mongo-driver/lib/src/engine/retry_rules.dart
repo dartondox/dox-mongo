@@ -110,17 +110,18 @@ final class RetryRules {
     ...<int>{9001, 10107, 11600, 11602, 13435, 13436},
   };
 
-  bool get _isOverload => _error.hasLabel(_overloaded);
+  /// The server did nothing, as it has too much to do.
+  bool get isOverload => _error.hasLabel(_overloaded);
 
   /// The most retries when the server has too much to do.
   static const int _maxOverload = 2;
 
   bool get canRetry {
-    if (_isOverload) _command.maxAttempts = _maxOverload;
+    if (isOverload) _command.maxAttempts = _maxOverload;
     if (_command.attempt >= _command.maxAttempts || !_command.hasSession) {
       return false;
     }
-    if (_isOverload && _error.hasLabel(_retryable)) return _isOn;
+    if (isOverload && _error.hasLabel(_retryable)) return _isOn;
     if (_isInTransaction(_command)) return false;
     return switch (_command.retry) {
       Retry.none => false,
@@ -163,7 +164,7 @@ final class RetryRules {
   /// The time before the retry, a random one: else all clients come back at the
   /// same time.
   Duration get pause {
-    if (!_isOverload) return Duration.zero;
+    if (!isOverload) return Duration.zero;
     int base = _command.baseBackoff ?? 0;
     if (base <= 0) base = _basePause;
     num most = min(_maxPause, base * pow(2, _command.attempt + 1));

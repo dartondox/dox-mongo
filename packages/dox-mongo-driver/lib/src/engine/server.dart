@@ -73,6 +73,18 @@ final class MongoServer {
     }
   }
 
+  /// The server hangs, see [ServerState.isHung]: the commands on the connections
+  /// of before fail now, and do not wait for the `requestTimeout`.
+  void interrupt() {
+    for (PoolConnection conn in _pool?.conns.toList() ?? <PoolConnection>[]) {
+      if (conn.isStale) {
+        conn.lost(
+          mongo.driver.error('the server $host gives no answer any more'),
+        );
+      }
+    }
+  }
+
   /// The running commands end. The pool closes with its last user.
   void close() {
     _isClosed = true;

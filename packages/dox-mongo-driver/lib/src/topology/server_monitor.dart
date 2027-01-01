@@ -315,7 +315,11 @@ final class ServerMonitor {
         // the version 0 says that it is too old
         return ServerState.fromHello(host, BsonDocument());
       }
-      return ServerState.unknown(host, error: e.message);
+      return ServerState.unknown(
+        host,
+        error: e.message,
+        isHung: e is MongoTimeoutException,
+      );
     }
   }
 
