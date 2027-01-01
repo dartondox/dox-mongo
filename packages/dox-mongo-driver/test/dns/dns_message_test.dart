@@ -118,6 +118,9 @@ void main() {
     expect(() => DnsMessage(_Answer(0, flags: 0x8182).bytes).srv(), _bad);
     _Answer cut = _Answer(1, flags: 0x8380)..srv(_Answer.name('a.ex'));
     expect(() => DnsMessage(cut.bytes).srv(), _bad);
+    // cut before the first record: not the same as no records
+    Uint8List none = _Answer(0, flags: 0x8380).bytes;
+    expect(() => DnsMessage(none).txt(), _bad);
   });
 
   test('bad names', () {

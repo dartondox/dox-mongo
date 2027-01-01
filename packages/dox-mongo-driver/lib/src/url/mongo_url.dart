@@ -39,6 +39,9 @@ final class MongoUrl {
       rest = rest.substring(0, at);
     }
     at = rest.lastIndexOf('@');
+    // `user:12?x=1@host` would go to the host `user`, with a part of the
+    // password as the port. With a user, an @ in an option is valid.
+    if (at < 0 && query.contains('@')) throw _notEncoded();
     return MongoUrl._(
       isSrv,
       at < 0 ? null : rest.substring(0, at),
@@ -58,6 +61,11 @@ final class MongoUrl {
 
   static MongoException _error(String why) =>
       MongoException('bad connection string: $why');
+
+  static MongoException _notEncoded() => _error(
+    'the user, the password, the database and the options must be '
+    'percent-encoded',
+  );
 
   static String _decode(String text, String part) =>
       Percent.decode(text) ??
@@ -89,7 +97,7 @@ final class MongoUrl {
       replicaSet: replicaSet,
       directConnection: direct,
       loadBalanced: balanced,
-      tls: _options.tls() ?? (_isSrv || _tlsOptions.any(_options.has)),
+      tls: _options.tls() ?? _isSrv,
       tlsCAFile: _options.text('tlsCAFile'),
       tlsAllowInvalidCertificates:
           _options.boolean('tlsAllowInvalidCertificates') ?? insecure,
@@ -203,15 +211,15 @@ final class MongoUrl {
     return port;
   }
 
+  /// Nearly always the end of a password with a slash, then the wrong host would
+  /// get the connection. Or options with no `?`, and `tls=true` would be lost.
+  static final RegExp _rawInDatabase = RegExp('[@&=;]');
+
   static final RegExp _badInDatabase = RegExp(r'[/\\ "$\x00]');
 
   String? _readDatabase() {
     if (_path.isEmpty) return null;
-    // Nearly always the end of a password with a slash. The wrong host would
-    // get the connection.
-    if (_path.contains('@')) {
-      throw _error('the user, the password and the database must be encoded');
-    }
+    if (_path.contains(_rawInDatabase)) throw _notEncoded();
     String name = _decode(_path, 'the database');
     if (name.contains(_badInDatabase)) {
       throw _error(
@@ -304,13 +312,6 @@ final class MongoUrl {
     }
     return name;
   }
-
-  static const List<String> _tlsOptions = <String>[
-    'tlsCAFile',
-    'tlsInsecure',
-    'tlsAllowInvalidCertificates',
-    'tlsAllowInvalidHostnames',
-  ];
 
   /// Only one of each group can be there, also with the value false.
   static const List<List<String>> _tlsGroups = <List<String>>[
