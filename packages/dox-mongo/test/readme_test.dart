@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dox_mongo/dox_mongo.dart';
@@ -123,6 +124,31 @@ void main() {
     await post.delete();
     await Post().where(PostFields.title, 'Hello').delete();
     expect(await Post().count(), 0);
+  });
+
+  test('the change stream of the README', () async {
+    List<String> printed = <String>[];
+    Future<void> loop = runZoned(
+      () async {
+        await for (MongoChange<Post> change in Post().watch()) {
+          print('${change.operationType.name} ${change.id}');
+          print(change.fullDocument?.title);
+        }
+      },
+      zoneSpecification: ZoneSpecification(
+        print: (Zone _, ZoneDelegate _, Zone _, String line) =>
+            printed.add(line),
+      ),
+    );
+    Stopwatch time = Stopwatch()..start();
+    while (printed.isEmpty && time.elapsed.inSeconds < 10) {
+      await (Post()..title = 'Watched').save();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(printed.first, startsWith('insert '));
+    expect(printed[1], 'Watched');
+    Mongo.close();
+    await loop;
   });
 
   test('each Dart block of the README files is code that compiles', () {

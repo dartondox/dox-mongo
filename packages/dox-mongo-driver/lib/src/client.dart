@@ -1,9 +1,13 @@
 import 'package:dox_io/libc.dart' as c;
+import 'package:dox_mongo_driver/bson.dart';
+import 'package:dox_mongo_driver/src/change.dart';
 import 'package:dox_mongo_driver/src/cursor.dart';
 import 'package:dox_mongo_driver/src/database.dart';
 import 'package:dox_mongo_driver/src/engine/cluster.dart';
+import 'package:dox_mongo_driver/src/engine/command.dart';
 import 'package:dox_mongo_driver/src/engine/driver.dart';
 import 'package:dox_mongo_driver/src/engine/fields.dart';
+import 'package:dox_mongo_driver/src/engine/runner.dart';
 import 'package:dox_mongo_driver/src/engine/session_state.dart';
 import 'package:dox_mongo_driver/src/engine/settings.dart';
 import 'package:dox_mongo_driver/src/mongo_exception.dart';
@@ -103,6 +107,40 @@ final class MongoClient {
 
   MongoDatabase database(String name) => MongoDatabase(_cluster, name);
 
+  /// The changes in all databases, as they happen. See `MongoCollection.watch`.
+  /// The user needs the right to read all databases.
+  MongoChangeStream<BsonDocument> watch({
+    List<BsonWritable> pipeline = const <BsonWritable>[],
+    MongoFullDocument? fullDocument,
+    MongoFullDocumentBeforeChange? fullDocumentBeforeChange,
+    BsonDocument? resumeAfter,
+    BsonDocument? startAfter,
+    BsonTimestamp? startAtOperationTime,
+    Duration? maxAwaitTime,
+    int batchSize = 0,
+    String? comment,
+    MongoCancelToken? cancelToken,
+    MongoSession? session,
+  }) => Runner(_cluster, 'admin')
+      .of(session)
+      .watch<BsonDocument>(
+        BsonInt32(1),
+        const BsonDocumentCodec(),
+        WatchOptions(
+          pipeline: pipeline,
+          fullDocument: fullDocument,
+          fullDocumentBeforeChange: fullDocumentBeforeChange,
+          resumeAfter: resumeAfter,
+          startAfter: startAfter,
+          startAtOperationTime: startAtOperationTime,
+          maxAwaitTime: maxAwaitTime,
+          batchSize: batchSize,
+          comment: comment,
+          cancelToken: cancelToken,
+          isForAll: true,
+        ),
+      );
+
   // ---- sessions ----
 
   /// A session: commands that belong together. End it with
@@ -161,8 +199,9 @@ final class MongoClient {
   }
 
   /// Gives back this open of the client. Running commands finish, and a cursor
-  /// with more rows ends with an error. The connections close when the last
-  /// client with the same settings closes.
+  /// with more rows ends with an error. A change stream just ends, also one that
+  /// waits for a change. The connections close when the last client with the same
+  /// settings closes.
   ///
   /// A cursor that waits for its next rows closes on the server when they come,
   /// if that takes less than 5 seconds.

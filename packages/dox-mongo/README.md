@@ -4,8 +4,6 @@ MongoDB models for [Dox](https://dartondox.dev). You write a class, and you get 
 
 It works with MongoDB 7.0 or newer.
 
-This is an alpha version: the API can change before the first stable version.
-
 ## Install
 
 ```bash
@@ -318,6 +316,25 @@ All model queries in the function are a part of the transaction, also the querie
 - Read a model in the function before you calculate with its values, or use `increment()`. If you read it before the function, a second run adds the 10 views again.
 
 When a transaction stops, the models that it saved or deleted get their old state back. Thus you can save them again.
+
+## Get changes as they occur
+
+`watch()` gives a stream with each change in the collection of the model. Use it to update a cache or a live page without a timer. It is possible only on a replica set.
+
+```dart
+await for (MongoChange<Post> change in Post().watch()) {
+  print('${change.operationType.name} ${change.id}');
+  print(change.fullDocument?.title);
+}
+```
+
+`fullDocument` is the model after an insert or an update. A delete has only the `id`. A soft delete is an update.
+
+When the connection breaks, the stream continues automatically. To continue after a restart of your app, store the `resumeToken` of the stream. Then give it to `watch(startAfter: token)`.
+
+`watch()` has no conditions. Examine each change in the loop.
+
+Each Dox isolate that calls `watch()` gets all changes.
 
 ## Add indexes
 

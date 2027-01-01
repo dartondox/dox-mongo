@@ -1,4 +1,5 @@
 import 'package:dox_mongo_driver/bson.dart';
+import 'package:dox_mongo_driver/src/change.dart';
 import 'package:dox_mongo_driver/src/cursor.dart';
 import 'package:dox_mongo_driver/src/engine/bulk.dart';
 import 'package:dox_mongo_driver/src/engine/command.dart';
@@ -182,6 +183,67 @@ final class MongoCollection<T> {
           cancelToken: cancelToken,
         );
   }
+
+  /// The changes in this collection, as they happen. It needs a replica set.
+  ///
+  /// ```dart
+  /// await for (MongoChange<BsonDocument> change in posts.watch()) {
+  ///   print('${change.operationType.name} ${change.documentKey}');
+  /// }
+  /// ```
+  ///
+  /// Use this and not [aggregate] with a `$changeStream` stage: only a
+  /// [MongoChangeStream] goes on by itself after the loss of a connection. It
+  /// gives the changes that most servers of the set have. So a
+  /// `readConcernLevel` in the connection string must be `majority`.
+  ///
+  /// - [pipeline]: stages for the events, eg. a `$match` of `operationType`.
+  ///   They must keep the `_id` of the event.
+  /// - [fullDocument] and [fullDocumentBeforeChange]: which whole documents the
+  ///   events have.
+  /// - [startAfter]: goes on after an event, with the
+  ///   [MongoChangeStream.resumeToken] of another stream. [resumeAfter] is the
+  ///   same, but not for the token of an invalidate.
+  /// - [startAtOperationTime]: starts with the changes of this time, eg. that of
+  ///   [MongoSession.operationTime]. Without one of these three, it starts now.
+  /// - [maxAwaitTime]: how long the server waits for a change before it gives an
+  ///   empty answer. A change comes at once in any case. The default is one
+  ///   second.
+  ///
+  /// While it waits, a stream uses a connection of a second pool of its server.
+  /// So it takes none from the other commands. That pool has `maxPoolSize`
+  /// connections too: more streams than that take turns, and can get a change up
+  /// to one [maxAwaitTime] later.
+  MongoChangeStream<T> watch({
+    List<BsonWritable> pipeline = const <BsonWritable>[],
+    MongoFullDocument? fullDocument,
+    MongoFullDocumentBeforeChange? fullDocumentBeforeChange,
+    BsonDocument? resumeAfter,
+    BsonDocument? startAfter,
+    BsonTimestamp? startAtOperationTime,
+    Duration? maxAwaitTime,
+    int batchSize = 0,
+    String? comment,
+    MongoCancelToken? cancelToken,
+    MongoSession? session,
+  }) => _runner
+      .of(session)
+      .watch<T>(
+        BsonString(name),
+        _codec,
+        WatchOptions(
+          pipeline: pipeline,
+          fullDocument: fullDocument,
+          fullDocumentBeforeChange: fullDocumentBeforeChange,
+          resumeAfter: resumeAfter,
+          startAfter: startAfter,
+          startAtOperationTime: startAtOperationTime,
+          maxAwaitTime: maxAwaitTime,
+          batchSize: batchSize,
+          comment: comment,
+          cancelToken: cancelToken,
+        ),
+      );
 
   /// How many documents [filter] finds. It looks at each of them, or at an
   /// index. For a fast count of the whole collection, see

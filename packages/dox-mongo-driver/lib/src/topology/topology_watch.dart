@@ -153,11 +153,20 @@ final class TopologyWatch extends Watch implements MonitorOwner {
     ).toBytes(),
   );
 
-  /// See [clear].
+  /// See [clear]. What is wrong with one of the two pools of a server is wrong
+  /// with the other one too. No two pools have the same [generation].
   bool _clear(MongoHost host, [int? generation]) {
-    bool isNew = clear(_poolOf(host), generation);
-    if (isNew) _clears++;
-    return isNew;
+    MongoPoolSettings commands = _poolOf(host);
+    MongoPoolSettings streams = commands.forStreams;
+    if (clear(commands, generation)) {
+      clear(streams);
+    } else if (clear(streams, generation)) {
+      clear(commands);
+    } else {
+      return false;
+    }
+    _clears++;
+    return true;
   }
 
   MongoPoolSettings _poolOf(MongoHost host) =>

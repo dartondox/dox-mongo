@@ -21,6 +21,9 @@ final class Batch<T> {
   /// The database and the collection, with a dot between.
   final String namespace;
 
+  /// Where the next batch of a change stream starts. Null for other cursors.
+  BsonDocument? resumeToken;
+
   /// A row that could not be read. The cursor can still be open on the server.
   Object? error;
   StackTrace? stack;
@@ -42,6 +45,7 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>>
     'id',
     'ns',
     'nextBatch',
+    'postBatchResumeToken',
   ]);
 
   Batch<T>? _batch;
@@ -84,6 +88,7 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>>
     List<T>? rows = _skips ? <T>[] : null;
     int? cursor;
     String? namespace;
+    BsonDocument? resumeToken;
     reader.startDocument();
     while (true) {
       switch (reader.nextField(_fields)) {
@@ -100,12 +105,14 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>>
           cursor = reader.readInt();
         case 2:
           namespace = reader.readString();
+        case 4:
+          resumeToken = reader.readDocument();
         case BsonFields.end:
           reader.end();
           if (rows == null || cursor == null || namespace == null) {
             throw const BsonException('the cursor has no batch, id or ns');
           }
-          _batch = Batch<T>(rows, cursor, namespace);
+          _batch = Batch<T>(rows, cursor, namespace)..resumeToken = resumeToken;
           return;
       }
     }

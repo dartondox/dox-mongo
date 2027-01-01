@@ -2,8 +2,6 @@
 
 A MongoDB driver in pure Dart. It uses one connection pool for all isolates of a process.
 
-This is an alpha version: the API can change before the first stable version.
-
 This package is the driver only. For typed models and a query builder, use `dox_mongo`.
 
 The driver connects to one server or to a replica set, MongoDB 7.0 or newer. It does not support sharded clusters.
@@ -97,6 +95,46 @@ await for (BsonDocument post in posts.find(
 ```
 
 `find` and `aggregate` give a `MongoCursor`. The cursor is a stream, and it reads the rows in batches. To get all the rows in a list, call `toList()`.
+
+## Get changes as they occur
+
+`watch()` gives a stream with each change in a collection. Use it to update a cache or a live page without a timer. It is possible only on a replica set.
+
+```dart
+await for (MongoChange<BsonDocument> change in posts.watch()) {
+  print('${change.operationType.name} ${change.documentKey}');
+}
+```
+
+To get the changes of all collections, call `watch()` on the database or on the client.
+
+An update has only the changed fields. To get the full document also, set `fullDocument`:
+
+```dart
+MongoChangeStream<BsonDocument> stream = posts.watch(
+  fullDocument: MongoFullDocument.updateLookup,
+);
+```
+
+When the connection breaks or the primary stops, the stream continues automatically. You get each change one time, in the correct order.
+
+To read the documents first and miss no change, listen to the stream. Then wait for `stream.ready` before you read the documents.
+
+### Continue after a restart
+
+The `resumeToken` shows the position of the stream. Store it after each change, and give it to the next stream:
+
+```dart
+String token = stream.resumeToken!.toExtendedJson();
+
+MongoChangeStream<BsonDocument> next = posts.watch(
+  startAfter: BsonDocument.fromExtendedJson(token),
+);
+```
+
+### Connections of the streams
+
+Each stream uses one connection while it waits. The streams have their own pool, so they do not stop your other commands. This pool also has a maximum of `maxPoolSize` connections for each server. If you have more streams than that, the streams take turns, and a change can come later. Thus, do not open one stream for each user. Open one stream and send its changes to all users.
 
 ## Use a transaction
 

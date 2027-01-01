@@ -266,6 +266,11 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
   /// False for a command that the server wants with no session.
   bool hasSession = true;
 
+  /// The server answers when there is something new, and not before. So it goes
+  /// to the other pool of the server: it would take a connection from the
+  /// commands that have work.
+  bool waitsForChange = false;
+
   Retry retry = Retry.none;
 
   /// How often it went out again.

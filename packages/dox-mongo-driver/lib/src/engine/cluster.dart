@@ -53,6 +53,9 @@ final class Cluster extends WatchListener {
   Topology? get topology => _topology;
   WriteConcern? get writeConcern => _settings?.writeConcern;
 
+  /// The time for one command. Right after the first answer.
+  Duration requestTimeout = const Duration(seconds: 300);
+
   // ---- news ----
 
   /// The servers that had an error here, with the number of their news then. The
@@ -85,7 +88,7 @@ final class Cluster extends WatchListener {
     _settings = settings;
     int timeout = WatchKey.parse(news.key).timeout;
     Duration wait = settings.serverSelectionTimeout;
-    Duration most = Duration(microseconds: timeout);
+    Duration most = requestTimeout = Duration(microseconds: timeout);
     _waitTime = wait < most ? wait : most;
     _told.clear();
     Topology topology = news.topology;
@@ -237,12 +240,12 @@ final class Cluster extends WatchListener {
   }
 
   /// The longest wait for an answer that the app does not need.
-  static const Duration _shortLimit = Duration(seconds: 5);
+  static const Duration shortLimit = Duration(seconds: 5);
 
   /// Like [runLast], for a command that must not keep the app alive when the
   /// server hangs.
   Future<void> runShort(Command<Object?> command) {
-    Timer limit = Timer.periodic(_shortLimit, (_) {
+    Timer limit = Timer.periodic(shortLimit, (_) {
       // without a connection, it waits for the other commands of the app
       if (command.conn != null) command.cancel();
     });
@@ -262,7 +265,7 @@ final class Cluster extends WatchListener {
 
   /// It was sent and has an answer.
   void answered(Command<Object?> command) {
-    command.server!.commands--;
+    command.server!.ended(command);
     _learn(command);
     MongoException? problem = command.problem;
     if (problem == null || !_handle(command, problem, null)) command.end();
@@ -270,7 +273,7 @@ final class Cluster extends WatchListener {
 
   /// It has an error: of the server, of the connection, or from before.
   void failed(Command<Object?> command, Object error, StackTrace? stack) {
-    command.server!.commands--;
+    command.server!.ended(command);
     _learn(command);
     if (error is! MongoException) return command.end(error, stack);
     if (!_handle(command, error, stack)) _fail(command, error, stack);

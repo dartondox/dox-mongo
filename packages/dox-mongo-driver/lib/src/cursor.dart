@@ -1,12 +1,18 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:dox_mongo_driver/bson.dart';
+import 'package:dox_mongo_driver/src/change.dart';
 import 'package:dox_mongo_driver/src/engine/cluster.dart';
 import 'package:dox_mongo_driver/src/engine/command.dart';
 import 'package:dox_mongo_driver/src/engine/cursor_command.dart';
+import 'package:dox_mongo_driver/src/engine/fields.dart';
 import 'package:dox_mongo_driver/src/engine/server.dart';
 import 'package:dox_mongo_driver/src/engine/session_state.dart';
+import 'package:dox_mongo_driver/src/exceptions.dart';
 import 'package:dox_mongo_driver/src/mongo_exception.dart';
+
+part 'change_stream.dart';
 
 /// The rows of a `find` or an `aggregate`.
 ///
@@ -72,7 +78,7 @@ final class MongoCursor<T> extends Stream<T> {
   /// A good server never sends this many. Before an empty batch of a change
   /// stream it waits for new rows, so those do not count.
   static const int _maxEmpty = 100;
-  static const int _atOnceMs = 10;
+  int get _atOnceMs => 10;
 
   // ---- batches ----
 
@@ -84,13 +90,19 @@ final class MongoCursor<T> extends Stream<T> {
   static void closeAll(Cluster cluster) {
     for (MongoCursor<Object?> cursor in _open.toList()) {
       if (!identical(cursor._cluster, cluster)) continue;
-      // one that waits for rows gets them, see [_fetch]
-      if (cursor._running != null) continue;
+      if (cursor._running != null) {
+        cursor._interrupt();
+        continue;
+      }
       cursor
         .._isCut = true
         .._kill();
     }
   }
+
+  /// The client closes while this one waits for rows. It gets them, and closes
+  /// then: see [_fetch].
+  void _interrupt() {}
 
   CursorCommand<T> _next() {
     CursorCommand<T>? first = _first;
@@ -108,8 +120,15 @@ final class MongoCursor<T> extends Stream<T> {
     if (_limit != 0 && (size == 0 || size > left)) size = left;
     if (size != 0) out.writeInt('batchSize', size);
     if (_comment != null) out.writeString('comment', _comment);
+    _finish(command);
     return command;
   }
+
+  /// Adds more fields to a `getMore`.
+  void _finish(Command<Object?> next) {}
+
+  /// A good [batch] came.
+  void _took(Batch<T> batch) {}
 
   /// A command on the collection that the server named. It can be another one
   /// than that of the first command.
@@ -138,6 +157,7 @@ final class MongoCursor<T> extends Stream<T> {
       if (batch.error != null) {
         Error.throwWithStackTrace(batch.error!, batch.stack!);
       }
+      _took(batch);
       List<T> rows = batch.rows;
       _count += rows.length;
       _empty = rows.isEmpty && time.elapsedMilliseconds < _atOnceMs
@@ -154,8 +174,8 @@ final class MongoCursor<T> extends Stream<T> {
       }
       _id == 0 ? _ended() : _open.add(this);
       return rows;
-    } on Object {
-      _kill();
+    } on Object catch (error) {
+      _failed(error);
       rethrow;
     } finally {
       _running = null;
@@ -163,11 +183,16 @@ final class MongoCursor<T> extends Stream<T> {
     }
   }
 
+  /// A command of it ended with [error].
+  void _failed(Object error) => _kill();
+
   /// Closes the cursor on the server. Nobody waits for the answer: after an
   /// error the server closes it by itself, but later.
-  void _kill() {
+  ///
+  /// [goesOn]: another cursor comes, in the same session.
+  void _kill({bool goesOn = false}) {
     int id = _id;
-    _ended();
+    goesOn ? _open.remove(this) : _ended();
     if (id == 0) return;
     _id = 0;
     DocumentCommand command = DocumentCommand(Concern.none, null)
@@ -213,8 +238,8 @@ final class MongoCursor<T> extends Stream<T> {
     void Function()? onDone,
     bool? cancelOnError,
   }) {
-    if (_first == null && !_rows.hasListener) throw _used();
-    return _rows.stream.listen(
+    if (!_rows.hasListener) _checkNew();
+    return _out.listen(
       onData,
       onError: onError,
       onDone: onDone,
@@ -222,12 +247,18 @@ final class MongoCursor<T> extends Stream<T> {
     );
   }
 
-  static StateError _used() => StateError('A cursor can be read only once');
+  /// What the listener gets.
+  Stream<T> get _out => _rows.stream;
+
+  void _checkNew() {
+    if (_first != null && !_rows.hasListener) return;
+    throw StateError('A cursor can be read only once');
+  }
 
   /// All rows. Each batch goes into the list as it is.
   @override
   Future<List<T>> toList() async {
-    if (_first == null || _rows.hasListener) throw _used();
+    _checkNew();
     List<T> all = await _fetch();
     while (_hasMore) {
       all.addAll(await _fetch());
