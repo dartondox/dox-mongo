@@ -11,7 +11,7 @@ resolution: workspace
 dependencies:
   crypto: ^3.0.7
   dox_convert: ^0.1.0
-  dox_io: ^0.1.0
+  dox_io: ^0.1.1-alpha.1
   ffi: ^2.1.4
   saslprep: ^1.1.0
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.1
 
 - First version.
 - Models with `@MongoModel`, embedded documents with `@Embedded`, and typed fields for queries.

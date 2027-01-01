@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.1
 
 - First version.
 - Write the code of `@MongoModel` and `@Embedded` classes, and the typed fields for their queries.
