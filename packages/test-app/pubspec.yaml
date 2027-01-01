@@ -1,0 +1,18 @@
+name: dox_mongo_test_app
+description: A small Dox app with MongoDB. dox_builder and dox_mongo_builder run on the same files. Not published.
+publish_to: 'none'
+
+environment:
+  sdk: ^3.13.0
+resolution: workspace
+
+dependencies:
+  dox_core: ^3.3.0
+  dox_mongo: ^0.1.0-alpha.1
+
+dev_dependencies:
+  build_runner: ^2.17.1
+  dox_builder: ^3.3.0
+  dox_mongo_builder: ^0.1.0-alpha.1
+  lints: ^6.1.0
+  test: ^1.33.0
