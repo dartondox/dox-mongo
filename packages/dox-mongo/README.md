@@ -356,4 +356,6 @@ List<BsonDocument> random = await Post()
 
 Override a hook in the model: `onSaving`, `onSaved`, `onCreating`, `onCreated`, `onUpdating`, `onUpdated`, `onDeleting` or `onDeleted`. To stop the change, throw a `CancelModelEvent` in `onSaving`, `onCreating`, `onUpdating` or `onDeleting`.
 
+In a hook, use a new `Post()` to change or delete other documents. The `where()` of the model itself is only for its own document.
+
 Hooks run for one model. They do not run for the `update()` or `delete()` of a query.

@@ -214,6 +214,13 @@ void main() {
           await generateOne('@Embedded()\nclass $name { int? a; }'),
           contains('can not be called $name: dox_mongo has a ${name}Codec'),
         );
+        expect(
+          await generateOne(
+            "part 'a.g.dart';\n@MongoModel()\n"
+            'class $name extends ${name}Generator {}',
+          ),
+          contains('can not be called $name: dox_mongo has a ${name}Codec'),
+        );
       }
     });
 

@@ -39,7 +39,8 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
   ObjectId? _id;
 
   /// The `_id` of the document. `save()` makes one when it is null, before the
-  /// hooks. So it says nothing about the database, see [exists].
+  /// hooks. So it says nothing about the database, see [exists]. For your own
+  /// one, set it before `save()`, or set it in a hook.
   ObjectId? get id => _id;
 
   /// With an id, the object is one document and no query any more: conditions
@@ -99,7 +100,7 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
   Future<bool> save() async {
     bool isNew = !exists;
     // now it is a document: a query in a hook adds nothing to the object
-    id ??= ObjectId();
+    if (isNew) id ??= ObjectId();
     try {
       await onSaving();
       await (isNew ? onCreating() : onUpdating());

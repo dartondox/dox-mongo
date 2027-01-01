@@ -572,6 +572,14 @@ void main() {
     expect(await Hooked().find(taken.id!), isNotNull);
   });
 
+  test('a saved model with no id keeps no id after a save', () async {
+    Hooked model = Hooked()..name = 'no id';
+    await model.save();
+    model.id = null;
+    await expectLater(model.save(), throwsStateError);
+    expect(model.id, isNull);
+  });
+
   test('the "where" of an index with more than conditions', () async {
     for (QueryBuilder<Hooked> where in <QueryBuilder<Hooked>>[
       Hooked().where(HookedFields.name, 'a').limit(1),
