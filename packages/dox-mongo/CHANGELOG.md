@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Get the changes of a model with `watch()`, for example `Post().watch()`. Each event has the model and its `id`.
+
 ## 0.1.0-alpha.1
 
 - First version.

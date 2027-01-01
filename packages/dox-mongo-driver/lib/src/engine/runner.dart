@@ -118,6 +118,14 @@ final class Runner {
     );
   }
 
+  /// The changes of [target], as in [aggregate].
+  MongoChangeStream<T> watch<T>(
+    BsonValue target,
+    BsonCodec<T> codec,
+    WatchOptions options,
+  ) =>
+      MongoChangeStream<T>(cluster, _session, database, target, codec, options);
+
   /// [stage] puts its documents into a collection.
   static bool _writes(BsonWritable stage) {
     BsonWriter out = BsonWriter(256)..startDocument();

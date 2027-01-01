@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Get the changes of a collection, a database or all databases with `watch()`. The `MongoChangeStream` gives typed events. It continues automatically after a connection error or a change of the primary.
+- To continue after a restart of the app, give the `resumeToken` of the stream to the next `watch()`.
+- Change streams have their own connection pool for each server, so they take no connection from the other commands.
+- When the codec cannot read a row, the stream of a cursor now gives the rows before it, and then the error.
+
 ## 0.1.0-alpha.1
 
 - First version.

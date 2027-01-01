@@ -240,6 +240,55 @@ abstract class QueryBuilder<M extends Model<M>>
     return run == null ? rows : run.rows(rows);
   }
 
+  /// The changes of all documents of this model, as they happen. It needs a
+  /// replica set.
+  ///
+  /// ```dart
+  /// await for (MongoChange<Post> change in Post().watch()) {
+  ///   print('${change.operationType.name} ${change.id}');
+  /// }
+  /// ```
+  ///
+  /// It goes on by itself when the connection breaks or the primary changes. To
+  /// go on after a restart of the app, give the [MongoChangeStream.resumeToken]
+  /// of the last stream as [startAfter].
+  ///
+  /// An update has the whole document too, as it is when the server sends the
+  /// event. For others, set [fullDocument]: null gives only the fields that
+  /// changed. A delete has only the [ModelChange.id]. A soft delete is an update.
+  ///
+  /// It has no conditions: a deleted document has no fields to compare. Look at
+  /// each event, or use `Mongo.database().collection('posts').watch()` with a
+  /// pipeline.
+  MongoChangeStream<M> watch({
+    MongoFullDocument? fullDocument = MongoFullDocument.updateLookup,
+    MongoFullDocumentBeforeChange? fullDocumentBeforeChange,
+    BsonDocument? startAfter,
+    MongoCancelToken? cancelToken,
+  }) {
+    if (_run != null) {
+      throw StateError('watch() can not run in Mongo.transaction()');
+    }
+    _QueryState? state = _lazyState;
+    if (state != null &&
+        (!state.where.isEmpty ||
+            state.order != null ||
+            state.limit != null ||
+            state.offset != 0 ||
+            state.trash != _Trash.without)) {
+      throw StateError(
+        'watch() can not have conditions, an order or a limit: look at each '
+        'event',
+      );
+    }
+    return _collection.watch(
+      fullDocument: fullDocument,
+      fullDocumentBeforeChange: fullDocumentBeforeChange,
+      startAfter: startAfter,
+      cancelToken: cancelToken,
+    );
+  }
+
   Future<M?> _first(_Filter filter) {
     _Sort? sort = _sort;
     int offset = _lazyState?.offset ?? 0;
@@ -557,6 +606,13 @@ abstract class QueryBuilder<M extends Model<M>>
     }
     return rows;
   }
+}
+
+/// What an event of [QueryBuilder.watch] has more.
+extension ModelChange<M extends Model<M>> on MongoChange<M> {
+  /// The id of the document, also of a deleted one. Null for an event of the
+  /// whole collection, eg. a drop.
+  ObjectId? get id => documentKey?.getObjectIdOrNull('_id');
 }
 
 /// The query that `where()` and the others of a model with an id start.

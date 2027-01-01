@@ -5,6 +5,7 @@ import 'unified.dart';
 /// The official tests that need a replica set.
 void main() {
   for (String path in const <String>[
+    'change-streams/tests/unified',
     'retryable-reads/tests/unified',
     'retryable-writes/tests/unified',
     'sessions/tests',

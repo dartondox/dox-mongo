@@ -9,7 +9,8 @@ import 'package:dox_mongo_driver/src/topology/server_error.dart';
 import 'package:dox_mongo_driver/src/topology/server_state.dart';
 import 'package:dox_mongo_driver/src/url/mongo_host.dart';
 
-/// One server of a [Cluster] in this isolate, with its pool of connections.
+/// One server of a [Cluster] in this isolate, with its pools of connections: one
+/// for the commands, and one for the change streams.
 final class MongoServer {
   MongoServer(this._cluster, this._settings, this.state);
 
@@ -22,13 +23,15 @@ final class MongoServer {
   MongoHost get host => _settings.server;
 
   /// The commands that wait or run here. Of two servers, the one with fewer
-  /// gets the next command.
+  /// gets the next command. Without those that wait for a change: they are no
+  /// work for the server.
   int commands = 0;
 
   // ponytail: the open of an isolate that ended with no close stays, so the
   // pool lives until the process ends. Its free connections close with
   // maxIdleTimeMS.
   int? _handle;
+  int? _streamsHandle;
   bool _isClosed = false;
 
   /// Who uses each pool, by the key of its settings, for [loginFailed].
@@ -42,9 +45,12 @@ final class MongoServer {
     null => null,
   };
 
-  int _open() {
-    int handle = _handle = mongo.open(_settings);
-    (_users[_settings.key] ??= <MongoServer>{}).add(this);
+  int _openPool() => _handle = _open(_settings);
+  int _openStreams() => _streamsHandle = _open(_settings.forStreams);
+
+  int _open(MongoPoolSettings settings) {
+    int handle = mongo.open(settings);
+    (_users[settings.key] ??= <MongoServer>{}).add(this);
     return handle;
   }
 
@@ -56,13 +62,16 @@ final class MongoServer {
   /// Sends [command]. Its end comes to [Cluster.answered] or [Cluster.failed].
   void run(Command<Object?> command) {
     command.server = this;
-    commands++;
+    bool waits = command.waitsForChange;
+    if (!waits) commands++;
     try {
       if (_isClosed) {
         throw mongo.driver.error('the server $host left the replica set');
       }
       mongo.query(
-        command.pool = mongo.find(_handle ?? _open()),
+        command.pool = mongo.find(
+          waits ? _streamsHandle ?? _openStreams() : _handle ?? _openPool(),
+        ),
         command,
         const <Object?>[],
         0,
@@ -72,10 +81,19 @@ final class MongoServer {
     }
   }
 
+  /// [command] has an answer or an error.
+  void ended(Command<Object?> command) {
+    if (!command.waitsForChange) commands--;
+  }
+
   /// The server hangs, see [ServerState.isHung]: the commands on the connections
   /// of before fail now, and do not wait for the `requestTimeout`.
   void interrupt() {
-    for (PoolConnection conn in _pool?.conns.toList() ?? <PoolConnection>[]) {
+    int? streams = _streamsHandle;
+    for (PoolConnection conn in <PoolConnection>[
+      ...?_pool?.conns,
+      if (streams != null) ...mongo.find(streams).conns,
+    ]) {
       if (conn.isStale) {
         conn.lost(
           mongo.driver.error('the server $host gives no answer any more'),
@@ -87,10 +105,14 @@ final class MongoServer {
   /// The running commands end. The pool closes with its last user.
   void close() {
     _isClosed = true;
-    int? handle = _handle;
+    _close(_settings, _handle);
+    _close(_settings.forStreams, _streamsHandle);
+  }
+
+  void _close(MongoPoolSettings settings, int? handle) {
     if (handle == null) return;
-    Set<MongoServer> users = _users[_settings.key]!..remove(this);
-    if (users.isEmpty) _users.remove(_settings.key);
+    Set<MongoServer> users = _users[settings.key]!..remove(this);
+    if (users.isEmpty) _users.remove(settings.key);
     mongo.close(handle, mongo.find(handle));
   }
 

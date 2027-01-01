@@ -25,7 +25,7 @@ import 'package:dox_mongo_driver/src/url/mongo_settings.dart';
 ///   [MongoCancelledException]. Its connection closes, and the server then
 ///   stops a read. A write goes on to its end there. When the first rows of a
 ///   cursor are on their way, the cursor can stay open on the server until it
-///   times out there.
+///   times out there. A change stream waits for them, and closes its cursor.
 /// - After it ended: nothing happens, you keep its result.
 ///
 /// One token can stop many commands. Use it in the isolate that made it.
@@ -265,6 +265,11 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
 
   /// False for a command that the server wants with no session.
   bool hasSession = true;
+
+  /// The server answers when there is something new, and not before. So it goes
+  /// to the other pool of the server: it would take a connection from the
+  /// commands that have work.
+  bool waitsForChange = false;
 
   Retry retry = Retry.none;
 

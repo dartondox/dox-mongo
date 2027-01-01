@@ -21,7 +21,11 @@ final class Batch<T> {
   /// The database and the collection, with a dot between.
   final String namespace;
 
-  /// A row that could not be read. The cursor can still be open on the server.
+  /// Where the next batch of a change stream starts. Null for other cursors.
+  BsonDocument? resumeToken;
+
+  /// The row after [rows] could not be read. The cursor can still be open on the
+  /// server.
   Object? error;
   StackTrace? stack;
 }
@@ -37,12 +41,25 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>>
   /// Goes over the rows.
   bool _skips = false;
 
+  /// Those that could be read.
+  List<T>? _rows;
+
   static final BsonFields _fields = BsonFields(const <String>[
     'firstBatch',
     'id',
     'ns',
     'nextBatch',
+    'postBatchResumeToken',
   ]);
+
+  /// Gets a [cancel] first. True: it cares for it, and the command goes on.
+  bool Function()? onCancel;
+
+  @override
+  void cancel({bool soft = false}) {
+    if (!done.isCompleted && (onCancel?.call() ?? false)) return;
+    super.cancel(soft: soft);
+  }
 
   Batch<T>? _batch;
 
@@ -53,6 +70,7 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>>
   void reset() {
     super.reset();
     _batch = null;
+    _rows = null;
     _skips = false;
   }
 
@@ -81,14 +99,15 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>>
   @override
   void take(int field, BsonReader reader) {
     if (field != Reply.cursor) return super.take(field, reader);
-    List<T>? rows = _skips ? <T>[] : null;
+    List<T>? rows = _skips ? _rows ?? <T>[] : null;
     int? cursor;
     String? namespace;
+    BsonDocument? resumeToken;
     reader.startDocument();
     while (true) {
       switch (reader.nextField(_fields)) {
         case 0 || 3 when !_skips:
-          rows = <T>[];
+          rows = _rows = <T>[];
           reader.startArray();
           while (reader.next()) {
             reader.startDocument();
@@ -100,12 +119,14 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>>
           cursor = reader.readInt();
         case 2:
           namespace = reader.readString();
+        case 4:
+          resumeToken = reader.readDocument();
         case BsonFields.end:
           reader.end();
           if (rows == null || cursor == null || namespace == null) {
             throw const BsonException('the cursor has no batch, id or ns');
           }
-          _batch = Batch<T>(rows, cursor, namespace);
+          _batch = Batch<T>(rows, cursor, namespace)..resumeToken = resumeToken;
           return;
       }
     }

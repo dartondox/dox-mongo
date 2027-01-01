@@ -12,7 +12,9 @@ import '../../test/fake_server.dart';
 /// An input: byte 0 the size of the pieces, byte 1 the kind of the command,
 /// then the answers, each one with 2 bytes for its length before it. The
 /// answers go out one after the other, one for each message of the client.
-/// After the last one the server closes the connection.
+/// After the last one the server closes the connection. Only the first
+/// connection of a run gets them: a cursor whose connection broke goes on with
+/// a new one, and the first answer again and again would give rows with no end.
 final class ScriptedServer {
   /// [greets]: the connection is ready with no login, and the answers are for
   /// the commands. Else the first one is for the `hello` of a login.
@@ -23,6 +25,15 @@ final class ScriptedServer {
   List<Uint8List> _answers = const <Uint8List>[];
   int _piece = 1;
   int _runs = 0;
+
+  /// The first connection of this run.
+  FakePeer? _first;
+
+  /// The number of the run that a `hello` is of: each one has it as its appName.
+  static String _runOf(FakeCommand hello) => hello.document
+      .getDocument('client')
+      .getDocument('application')
+      .getString('name');
 
   /// In a seed: the id of the message that the answer is for.
   static const int _rightId = 0x7e7e7e7e;
@@ -35,7 +46,15 @@ final class ScriptedServer {
   Future<void> stop() => _server.stop();
 
   List<int>? _answer(FakePeer peer, FakeCommand command) {
-    if (greets && command.name == 'hello') return null;
+    if (greets && command.name == 'hello') {
+      if (_first == null && _runOf(command) == '$_runs') _first = peer;
+      return null;
+    }
+    // a late command of the last run can come too
+    if (greets && !identical(_first, peer)) {
+      peer.close();
+      return const <int>[];
+    }
     // the good answer to `hello` is a step too
     int step = peer.step++ - (greets ? 1 : 0);
     bool isLast = step >= _answers.length;
@@ -124,6 +143,7 @@ final class ScriptedServer {
   static const int collections = 7;
 
   Future<String> _run(int kind) async {
+    _first = null;
     MongoClient client = MongoClient.open(
       'mongodb://${greets ? '' : 'u:${FakePeer.password}@'}'
       '127.0.0.1:${_server.port}/'
@@ -170,6 +190,10 @@ final class ScriptedServer {
     } on BsonException {
       // bad data of the server must come as an error of the answer
       rethrow;
+    } on MongoConnectionException {
+      // which one it is can depend on the pieces: the bad bytes come before or
+      // after the next command went out
+      got.write('the connection broke');
     } on MongoException catch (e) {
       // every other type of error is a failure of the target
       got.write('$e');

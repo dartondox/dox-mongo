@@ -1,4 +1,5 @@
 import 'package:dox_mongo_driver/bson.dart';
+import 'package:dox_mongo_driver/src/change.dart';
 import 'package:dox_mongo_driver/src/collection.dart';
 import 'package:dox_mongo_driver/src/cursor.dart';
 import 'package:dox_mongo_driver/src/engine/command.dart';
@@ -54,6 +55,37 @@ final class MongoDatabase {
         pipeline,
         maxTime: maxTime,
         cancelToken: cancelToken,
+      );
+
+  /// The changes in all collections of this database, as they happen. See
+  /// [MongoCollection.watch].
+  MongoChangeStream<BsonDocument> watch({
+    List<BsonWritable> pipeline = const <BsonWritable>[],
+    MongoFullDocument? fullDocument,
+    MongoFullDocumentBeforeChange? fullDocumentBeforeChange,
+    BsonDocument? startAfter,
+    BsonTimestamp? startAtOperationTime,
+    Duration? maxAwaitTime,
+    int batchSize = 0,
+    String? comment,
+    MongoCancelToken? cancelToken,
+    MongoSession? session,
+  }) => _runner
+      .of(session)
+      .watch<BsonDocument>(
+        BsonInt32(1),
+        const BsonDocumentCodec(),
+        WatchOptions(
+          pipeline: pipeline,
+          fullDocument: fullDocument,
+          fullDocumentBeforeChange: fullDocumentBeforeChange,
+          startAfter: startAfter,
+          startAtOperationTime: startAtOperationTime,
+          maxAwaitTime: maxAwaitTime,
+          batchSize: batchSize,
+          comment: comment,
+          cancelToken: cancelToken,
+        ),
       );
 
   /// The collections and views. [filter]: eg. `{name: 'posts'}`.

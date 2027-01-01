@@ -169,24 +169,37 @@ extension type const Doc._(BsonDocument document) implements BsonDocument {
 
 /// Passes the bytes of each connection on to a server.
 final class Proxy {
-  Proxy._(this._server, this._to) {
+  Proxy._(this._server, this._to, this._delay) {
     _server.listen(_forward);
   }
 
   final ServerSocket _server;
   final int _to;
+  final Duration _delay;
 
-  /// [host]: an address, or a path for a Unix socket.
-  static Future<Proxy> start(Object host, int to) async =>
-      Proxy._(await ServerSocket.bind(host, 0), to);
+  int get port => _server.port;
+
+  /// [host]: an address, or a path for a Unix socket. [delay]: how long it
+  /// holds each answer of the server.
+  static Future<Proxy> start(
+    Object host,
+    int to, {
+    Duration delay = Duration.zero,
+  }) async => Proxy._(await ServerSocket.bind(host, 0), to, delay);
 
   Future<void> stop() => _server.close();
 
   Future<void> _forward(Socket client) async {
     Socket server = await Socket.connect('127.0.0.1', _to);
     server.addStream(client).whenComplete(server.destroy).ignore();
-    client.addStream(server).whenComplete(client.destroy).ignore();
+    client
+        .addStream(_delay == Duration.zero ? server : server.asyncMap(_hold))
+        .whenComplete(client.destroy)
+        .ignore();
   }
+
+  Future<List<int>> _hold(List<int> answer) =>
+      Future<List<int>>.delayed(_delay, () => answer);
 }
 
 /// Waits until [isTrue], for 10 seconds at most.

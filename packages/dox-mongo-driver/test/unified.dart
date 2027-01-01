@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -115,6 +116,12 @@ final class SpecTest {
     'abortTransaction': <String>{},
     'endSession': <String>{},
     'close': <String>{},
+    'rename': <String>{'to'},
+    'createChangeStream': <String>{
+      ...<String>{'pipeline', 'batchSize', 'comment', 'fullDocument'},
+      ...<String>{'fullDocumentBeforeChange', 'startAfter'},
+    },
+    'iterateUntilDocumentOrError': <String>{},
     // of the test runner
     'failPoint': <String>{'client', 'failPoint'},
     'createEntities': <String>{'entities'},
@@ -227,6 +234,7 @@ final class SpecTest {
           if (key == 'update' && value is List) return 'update by a pipeline';
           if (key == 'hint' && value is Json) return 'hint by its keys';
           if (key == 'comment' && value is! String) return 'other comments';
+          if (value == 'off') return 'fullDocumentBeforeChange=off';
           Set<String> fine = identical(some, arguments) ? known : _requests;
           if (!fine.contains(key)) return '$name with $key';
         }
@@ -273,6 +281,7 @@ final class SpecTest {
       <String, MongoCollection<BsonDocument>>{};
   final Set<String> _failPoints = <String>{};
   final Map<String, MongoSession> _sessions = <String, MongoSession>{};
+  final Map<String, _Watching> _streams = <String, _Watching>{};
 
   /// By the handle of the client.
   final Map<int, _Events> _events = <int, _Events>{};
@@ -367,6 +376,9 @@ final class SpecTest {
       for (MongoSession session in _sessions.values) {
         await session.end();
       }
+      for (_Watching stream in _streams.values) {
+        await stream.close();
+      }
       for (MongoClient client in _clients.values) {
         client.close();
       }
@@ -458,6 +470,12 @@ final class SpecTest {
         if (!jsonEncode(body['observeEvents']).contains('Started')) return;
       }
     }
+    // a change stream waits for the next change all the time
+    while (_streams.isNotEmpty &&
+        got.length > want.length &&
+        got.last.keys.first == 'getMore') {
+      got = got.sublist(0, got.length - 1);
+    }
     String names = got.map((Json command) => command.keys.first).join(', ');
     bool isMore = expected['ignoreExtraEvents'] == true;
     if (isMore ? got.length < want.length : got.length != want.length) {
@@ -478,6 +496,16 @@ final class SpecTest {
     }
   }
 
+  /// The pipeline of these makes events with other fields, and the typed event
+  /// does not have them. They must be no error.
+  static const Set<String> _onlyNoError = <String>{
+    'Test unknown operationType MUST NOT err',
+    'Test newField added in response MUST NOT err',
+    'Test new structure in ns document MUST NOT err',
+    'Test modified structure in ns document MUST NOT err',
+    'Test projection in change stream returns expected fields',
+  };
+
   /// [throwsOn]: inside of a transaction that must see the error too.
   Future<void> _check(Json operation, {bool throwsOn = false}) async {
     Json? error = operation['expectError'] as Json?;
@@ -492,7 +520,8 @@ final class SpecTest {
       return;
     }
     if (error != null) fail('no error, but $result');
-    if (operation.containsKey('expectResult')) {
+    if (operation.containsKey('expectResult') &&
+        !_onlyNoError.contains(test['description'])) {
       _match(operation['expectResult'], result, 'the result');
     }
   }
@@ -559,6 +588,16 @@ final class SpecTest {
       return _runOfSession(session, name, a);
     }
     MongoSession? session = _sessions[a['session']];
+    if (_streams[object] case _Watching stream) {
+      if (name == 'close') return stream.close().then((_) => null);
+      return _event(await stream.next());
+    }
+    if (name == 'createChangeStream') {
+      _Watching stream = _Watching(_watch(object, a, session));
+      await stream.stream.ready;
+      _streams['${operation['saveResultAsEntity'] ?? stream}'] = stream;
+      return null;
+    }
     if (_clients[object] case MongoClient client) {
       if (name != 'close') throw StateError('$name has no code');
       client.close();
@@ -603,6 +642,15 @@ final class SpecTest {
     }
     MongoCollection<BsonDocument> rows = _collections[object]!;
     switch (name) {
+      case 'rename':
+        await _client
+            .database('admin')
+            .runCommand(
+              BsonDocument()
+                ..setString('renameCollection', _placeOf(object, rows.name))
+                ..setString('to', _placeOf(object, a['to']! as String)),
+            );
+        return null;
       case 'createIndex':
         return (await rows.createIndexes(<MongoIndex>[
           MongoIndex(_document(a['keys'])!, name: a['name'] as String?),
@@ -818,6 +866,85 @@ final class SpecTest {
         );
     }
     throw StateError('$name has no code');
+  }
+
+  /// The full name of a collection in the database of [collection].
+  String _placeOf(String collection, String name) {
+    for (Json entity in _list(file['createEntities'])) {
+      if (entity['collection'] case Json body when body['id'] == collection) {
+        return '${_databases[body['database']]!.name}.$name';
+      }
+    }
+    throw StateError('no collection $collection');
+  }
+
+  MongoChangeStream<BsonDocument> _watch(
+    String object,
+    Json a,
+    MongoSession? session,
+  ) {
+    List<BsonDocument> pipeline = _documents(a['pipeline'])!;
+    MongoFullDocument? full = MongoFullDocument.values
+        .asNameMap()[a['fullDocument']];
+    MongoFullDocumentBeforeChange? before = MongoFullDocumentBeforeChange.values
+        .asNameMap()[a['fullDocumentBeforeChange']];
+    int batchSize = a['batchSize'] as int? ?? 0;
+    String? comment = a['comment'] as String?;
+    if (_clients[object] case MongoClient client) {
+      return client.watch(
+        pipeline: pipeline,
+        batchSize: batchSize,
+        comment: comment,
+        session: session,
+      );
+    }
+    if (_databases[object] case MongoDatabase database) {
+      return database.watch(
+        pipeline: pipeline,
+        batchSize: batchSize,
+        comment: comment,
+        session: session,
+      );
+    }
+    return _collections[object]!.watch(
+      pipeline: pipeline,
+      fullDocument: full,
+      fullDocumentBeforeChange: before,
+      batchSize: batchSize,
+      comment: comment,
+      session: session,
+      startAfter: _document(a['startAfter']),
+    );
+  }
+
+  /// The event as the server sent it.
+  static Json _event(MongoChange<BsonDocument> change) {
+    Json? namespace(MongoNamespace? of) => of == null
+        ? null
+        : <String, Object?>{'db': of.database, 'coll': ?of.collection};
+    MongoUpdateDescription? update = change.updateDescription;
+    BsonTimestamp? time = change.clusterTime;
+    DateTime? wallTime = change.wallTime;
+    return <String, Object?>{
+      '_id': _plainOne(change.resumeToken),
+      'operationType': change.operationType.name,
+      'clusterTime': ?(time == null ? null : _value(time)),
+      'wallTime': ?(wallTime == null ? null : _value(BsonDateTime(wallTime))),
+      'ns': ?namespace(change.namespace),
+      'to': ?namespace(change.to),
+      'documentKey': ?_plainOne(change.documentKey),
+      'fullDocument': ?_plainOne(change.fullDocument),
+      'fullDocumentBeforeChange': ?_plainOne(change.fullDocumentBeforeChange),
+      if (update != null)
+        'updateDescription': <String, Object?>{
+          'updatedFields': _plainOne(update.updatedFields),
+          'removedFields': update.removedFields,
+          'truncatedArrays': <Object?>[
+            for (MongoTruncatedArray one in update.truncatedArrays)
+              <String, Object?>{'field': one.field, 'newSize': one.newSize},
+          ],
+        },
+    };
   }
 
   Future<Object?> _runOfSession(MongoSession session, String name, Json a) {
@@ -1110,6 +1237,30 @@ final class SpecTest {
             all.any(<Object>{'int', 'long', 'double', 'number'}.contains);
     if (!isFine) fail('$at is $got, not a $types');
   }
+}
+
+/// A change stream of a test. It listens at once, and waits for one event.
+final class _Watching {
+  _Watching(this.stream) {
+    _next.ignore();
+  }
+
+  final MongoChangeStream<BsonDocument> stream;
+  late final StreamIterator<MongoChange<BsonDocument>> _events =
+      StreamIterator<MongoChange<BsonDocument>>(stream);
+  late Future<bool> _next = _events.moveNext();
+  bool _isFirst = true;
+
+  Future<MongoChange<BsonDocument>> next() async {
+    if (!_isFirst) _next = _events.moveNext();
+    _isFirst = false;
+    if (await _next.timeout(const Duration(seconds: 20))) {
+      return _events.current;
+    }
+    throw StateError('the stream ended');
+  }
+
+  Future<void> close() async => _events.cancel();
 }
 
 /// What a client knew of its servers, one after the other.

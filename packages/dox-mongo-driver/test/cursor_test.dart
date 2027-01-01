@@ -141,6 +141,12 @@ void main() {
       picky.find(all, sort: Doc('{"_id":1}')).toList(),
       throwsFormatException,
     );
+    List<int> got = <int>[];
+    await expectLater(
+      picky.find(all, sort: Doc('{"_id":1}')).forEach(got.add),
+      throwsFormatException,
+    );
+    expect(got, <int>[for (int i = 0; i < 150; i++) i]);
     await noneIsOpen();
     expect(await picky.findOne(Doc('{"_id":3}')), 3);
   });

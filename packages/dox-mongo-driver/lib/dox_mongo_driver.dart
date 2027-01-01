@@ -2,9 +2,10 @@
 library;
 
 export 'bson.dart';
+export 'src/change.dart' hide ChangeReader;
 export 'src/client.dart';
 export 'src/collection.dart';
-export 'src/cursor.dart';
+export 'src/cursor.dart' hide WatchOptions;
 export 'src/database.dart';
 export 'src/engine/command.dart' show MongoCancelToken;
 export 'src/exceptions.dart';
