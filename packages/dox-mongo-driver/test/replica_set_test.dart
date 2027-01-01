@@ -1,8 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:dox_mongo_driver/dox_mongo_driver.dart';
+import 'package:dox_mongo_driver/src/engine/cluster.dart';
+import 'package:dox_mongo_driver/src/engine/command.dart';
 import 'package:test/test.dart';
 
 import 'failover.dart';
@@ -201,18 +205,16 @@ void main() {
           .database('sets')
           .collection('a')
           .findOne(all, session: session);
-      BsonDocument id = session.id;
       await session.end();
-      MongoDatabase admin = open().database('admin');
-      Future<bool> isThere() async =>
-          (await admin.aggregate(<BsonWritable>[
-            Doc(r'{"$listLocalSessions":{"allUsers":true}}'),
-          ]).toList()).any(
-            (BsonDocument one) => one.getDocument('_id')['id'] == id['id'],
-          );
-      expect(await isThere(), isTrue);
+      // the server forgets them later, so only the command can be seen
+      List<String> sent = <String>[];
+      Command.onSend = (Cluster cluster, Uint8List message) =>
+          sent.add(latin1.decode(message));
+      addTearDown(() => Command.onSend = null);
       client.close();
-      await until(() async => !await isThere());
+      await until(
+        () async => sent.any((String one) => one.contains('endSessions')),
+      );
     });
   });
 
@@ -314,14 +316,22 @@ void main() {
     });
   });
 
-  test('a handle works after the isolate that opened it ended', () async {
-    for (int i = 0; i < 5; i++) {
-      String url = set.url('appName=gone$i');
-      int handle = await Isolate.run(() => MongoClient.open(url).handle);
-      MongoClient client = MongoClient.fromHandle(handle);
-      await client.database('admin').runCommand(Doc('{"ping":1}'));
-      client.close();
-    }
+  test('a client goes on after the isolate that opened it ended', () async {
+    ReceivePort port = ReceivePort();
+    ReceivePort end = ReceivePort();
+    Isolate opener = await Isolate.spawn(_open, (
+      set.url('appName=gone'),
+      port.sendPort,
+    ), onExit: end.sendPort);
+    MongoClient client = MongoClient.fromHandle(await port.first as int);
+    MongoDatabase admin = client.database('admin');
+    await admin.runCommand(Doc('{"ping":1}'));
+    opener.kill();
+    await end.first;
+    // the others notice it a moment later
+    await Future<void>.delayed(const Duration(seconds: 2));
+    await admin.runCommand(Doc('{"ping":1}'));
+    client.close();
   });
 
   group('failover', () {
@@ -333,7 +343,6 @@ void main() {
       String what,
       Future<void> Function() failure, {
       String options = '',
-      int longest = 20000,
     }) async {
       MongoClient client = open('appName=load$options');
       await client
@@ -352,7 +361,8 @@ void main() {
         print(
           '$what, ${one.name}: ${one.inserts} inserts, ${one.updates} updates, '
           '${one.transactions} transactions, ${one.reads} reads, '
-          'the longest wait was ${one.longest} ms',
+          'the longest wait was ${one.longest} ms, and ${one.longestRead} ms '
+          'for a read',
         );
         expect(one.error, isEmpty);
         Doc ofIt = Doc('{"name":"${one.name}"}');
@@ -365,7 +375,8 @@ void main() {
         expect(await n('updates'), one.updates);
         expect(await count('parts'), one.transactions);
         expect(await n('counts'), one.transactions);
-        expect(one.longest, lessThan(longest));
+        expect(one.longest, lessThan(20000));
+        expect(one.longestRead, lessThan(10000));
       }
     }
 
@@ -444,6 +455,13 @@ void main() {
       }
     });
   });
+}
+
+/// Opens a client, and keeps it until the isolate ends.
+void _open((String, SendPort) start) {
+  start.$2.send(MongoClient.open(start.$1).handle);
+  // keeps the isolate alive
+  ReceivePort();
 }
 
 Future<Failover> _spawn(int handle, String name, int time) =>

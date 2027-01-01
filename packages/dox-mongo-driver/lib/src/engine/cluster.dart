@@ -74,6 +74,10 @@ final class Cluster extends WatchListener {
         ? known
         : news.settings;
     _settings = settings;
+    int timeout = WatchKey.parse(news.key).timeout;
+    Duration wait = settings.serverSelectionTimeout;
+    Duration most = Duration(microseconds: timeout);
+    _waitTime = wait < most ? wait : most;
     _told.clear();
     Topology topology = news.topology;
     for (MapEntry<MongoHost, int> bad in _bad.entries.toList()) {
@@ -90,11 +94,7 @@ final class Cluster extends WatchListener {
     for (ServerState server in topology.servers) {
       _servers[server.host] ??= MongoServer(
         this,
-        MongoPoolSettings(
-          settings,
-          server.host,
-          timeout: WatchKey.parse(news.key).timeout,
-        ),
+        MongoPoolSettings(settings, server.host, timeout: timeout),
         server,
       );
     }
@@ -336,24 +336,17 @@ final class Cluster extends WatchListener {
   /// The servers are asked again after this time, while a command waits.
   static const Duration _step = Duration(milliseconds: 500);
 
-  /// Until the first news, which come from this process.
-  static const Duration _usualWait = Duration(seconds: 30);
+  /// How long a command waits for a server. The first news have the right one,
+  /// and they come from this process.
+  Duration _waitTime = const Duration(seconds: 30);
 
   void _wait(Command<Object?> command) {
     command
       ..waits = true
-      ..waitLimit = _clock.elapsed + _waitTime;
+      ..waitsSince = _clock.elapsed;
     _waiting.add(command);
     if (_waiting.length == 1) tell(WatchOrder.check);
     _setTick();
-  }
-
-  Duration get _waitTime {
-    String? key = _key;
-    Duration wait = _settings?.serverSelectionTimeout ?? _usualWait;
-    if (key == null) return wait;
-    Duration most = Duration(microseconds: WatchKey.parse(key).timeout);
-    return wait < most ? wait : most;
   }
 
   void _setTick() {
@@ -362,7 +355,7 @@ final class Cluster extends WatchListener {
     if (_waiting.isEmpty) return;
     Duration next = _step;
     for (Command<Object?> command in _waiting) {
-      Duration left = command.waitLimit! - _clock.elapsed;
+      Duration left = command.waitsSince + _waitTime - _clock.elapsed;
       if (left < next) next = left;
     }
     _tick = Timer(next.isNegative ? Duration.zero : next, _onTick);
@@ -371,7 +364,7 @@ final class Cluster extends WatchListener {
   void _onTick() {
     Duration now = _clock.elapsed;
     for (Command<Object?> command in _waiting.toList()) {
-      if (now < command.waitLimit!) continue;
+      if (now < command.waitsSince + _waitTime) continue;
       _waiting.remove(command);
       command.waits = false;
       _fail(command, MongoConnectionException(_whyNone(command)));
@@ -385,10 +378,10 @@ final class Cluster extends WatchListener {
     List<Command<Object?>> all = _waiting.toList();
     _waiting.clear();
     for (Command<Object?> command in all) {
-      Duration limit = command.waitLimit!;
+      Duration since = command.waitsSince;
       _send(command);
       // the news did not help: it does not get more time
-      if (command.waits) command.waitLimit = limit;
+      if (command.waits) command.waitsSince = since;
     }
     _setTick();
   }
@@ -440,8 +433,18 @@ final class Cluster extends WatchListener {
   /// The server forgets them now, and not half an hour later.
   void _endSessions() {
     List<ServerSession> all = _sessions.takeAll();
-    List<MongoServer> servers = _writable ?? _readable ?? const <MongoServer>[];
-    if (all.isEmpty || servers.isEmpty) return;
+    if (all.isEmpty || _topology == null) return;
+    List<MongoServer> servers;
+    try {
+      servers = <MongoServer>[
+        ..._near(null),
+        ..._near(_settings!.readPreference),
+      ];
+    } on MongoException {
+      // it can not work with these servers
+      return;
+    }
+    if (servers.isEmpty) return;
     for (int i = 0; i < all.length; i += _maxEnded) {
       DocumentCommand command = DocumentCommand(Concern.none, null)
         ..hasSession = false

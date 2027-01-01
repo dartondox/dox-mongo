@@ -30,8 +30,9 @@ final class Failover {
   int transactions = 0;
   int reads = 0;
 
-  /// The longest wait for one of them, in milliseconds.
+  /// The longest wait for a write and for a read, in milliseconds.
   int longest = 0;
+  int longestRead = 0;
   String error = '';
 
   /// For a `SendPort` to another isolate group.
@@ -42,6 +43,7 @@ final class Failover {
     transactions,
     reads,
     longest,
+    longestRead,
     error,
   ];
 
@@ -51,7 +53,8 @@ final class Failover {
     ..transactions = from[3]! as int
     ..reads = from[4]! as int
     ..longest = from[5]! as int
-    ..error = from[6]! as String;
+    ..longestRead = from[6]! as int
+    ..error = from[7]! as String;
 
   static Future<Failover> run(int handle, String name, int time) async {
     Failover result = Failover(name);
@@ -84,7 +87,12 @@ final class Failover {
     for (int i = 0; all.elapsed < time; i++) {
       Stopwatch one = Stopwatch()..start();
       await work(client, i);
-      if (one.elapsedMilliseconds > longest) longest = one.elapsedMilliseconds;
+      int wait = one.elapsedMilliseconds;
+      if (work == _read) {
+        if (wait > longestRead) longestRead = wait;
+      } else if (wait > longest) {
+        longest = wait;
+      }
     }
   }
 

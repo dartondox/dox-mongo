@@ -276,8 +276,8 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
   /// It waits for a server, in no pool.
   bool waits = false;
 
-  /// By then it must have a server.
-  Duration? waitLimit;
+  /// Since then it waits for a server, on the clock of the [cluster].
+  Duration waitsSince = Duration.zero;
 
   /// The connection that it went out on. Null: it did not go out.
   PoolConnection? sentOn;
