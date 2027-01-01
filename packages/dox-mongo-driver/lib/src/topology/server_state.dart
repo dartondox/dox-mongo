@@ -195,7 +195,7 @@ final class ServerState {
 
   /// A replica set has at most 50. A bad server must not make us watch a
   /// million.
-  static const int _maxMembers = 100;
+  static const int maxMembers = 100;
 
   static Set<MongoHost> _membersOf(BsonDocument hello) {
     Set<MongoHost> members = <MongoHost>{};
@@ -204,7 +204,7 @@ final class ServerState {
           in hello.getArrayOrNull(name)?.values ?? const <BsonValue>[]) {
         if (host is! BsonString) throw _bad('a host that is no text');
         members.add(_hostOf(host.value));
-        if (members.length > _maxMembers) throw _bad('too many hosts');
+        if (members.length > maxMembers) throw _bad('too many hosts');
       }
     }
     return members;

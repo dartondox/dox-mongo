@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:dox_io/dox_io.dart' show Socket;
@@ -123,6 +124,9 @@ final class HelloConnection {
     }
   }
 
+  /// A good answer has less than 10 kB.
+  static const int _maxAnswer = 1 << 20;
+
   Future<BsonDocument> _message() async {
     BytesBuilder parts = BytesBuilder(copy: false)..add(_rest);
     int need = 4;
@@ -140,6 +144,9 @@ final class HelloConnection {
       BsonDocument? answer = _take(all, data);
       if (answer != null) return answer;
       need = data.getInt32(0, Endian.little);
+      if (need > _maxAnswer) {
+        throw const MongoConnectionException('the answer to hello is too big');
+      }
       parts.add(all);
     }
   }
@@ -267,7 +274,12 @@ final class ServerMonitor {
     return resting.future;
   }
 
+  /// So many answers can come one right after the other: an election has some
+  /// changes in a short time.
+  static const int _maxQuick = 10;
+
   Future<void> _checks() async {
+    int quick = 0;
     ServerState last = ServerState.unknown(host);
     while (!_isStopped) {
       int round = _round;
@@ -281,6 +293,8 @@ final class ServerMonitor {
         await _rest(_shortest - _sinceCheck.elapsed);
         continue;
       }
+      Duration early = _shortest - _sinceCheck.elapsed;
+      quick = early > Duration.zero ? quick + 1 : max(0, quick - 1);
       _sinceCheck.reset();
       bool wasGood = last.kind != ServerKind.unknown;
       last = state;
@@ -288,11 +302,19 @@ final class ServerMonitor {
       if (state.kind == ServerKind.unknown) {
         _times.reset();
         // one lost connection is no lost server
-        if (!wasGood) await _rest(_pause);
+        if (!wasGood) {
+          await _rest(_pause);
+        } else if (early > Duration.zero) {
+          await _rest(early);
+        }
       } else {
         if (_owner.needsTimes) _startTimes();
         // else the next question waits at the server
-        if (state.topologyVersion == null) await _rest(_pause);
+        if (state.topologyVersion == null) {
+          await _rest(_pause);
+        } else if (quick > _maxQuick) {
+          await _rest(early);
+        }
       }
     }
   }

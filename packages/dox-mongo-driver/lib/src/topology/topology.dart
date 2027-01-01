@@ -204,6 +204,7 @@ final class Topology {
 
   void _addMembers(ServerState news) {
     for (MongoHost host in news.members) {
+      if (_servers.length >= ServerState.maxMembers) return;
       _servers[host] ??= ServerState.unknown(host);
     }
   }
@@ -230,10 +231,10 @@ final class Topology {
         );
       }
     }
-    _addMembers(news);
     _servers.removeWhere(
       (MongoHost host, ServerState _) => !news.members.contains(host),
     );
+    _addMembers(news);
   }
 
   /// Of an election before the last one that we know: it does not know yet that
