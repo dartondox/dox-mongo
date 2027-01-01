@@ -158,6 +158,54 @@ void main() {
     expect(await _count('jobs'), 0);
   });
 
+  test('dispatches at the same time do not run the body again', () async {
+    int runs = 0;
+    for (int i = 0; i < 30; i++) {
+      await _transaction(() async {
+        runs++;
+        await Future.wait(<Future<void>>[
+          for (int n = 0; n < 4; n++) SendWelcomeEmail(userId: n).dispatch(),
+          Queue.batch(<DoxJob>[
+            SendWelcomeEmail(userId: 4),
+            SendWelcomeEmail(userId: 5),
+          ]).dispatch(),
+        ]);
+      });
+    }
+    expect(runs, 30);
+    expect(await _count('jobs'), 180);
+    expect(await _count('job_batches'), 30);
+  });
+
+  test('afterCommit: false works next to a redis connection', () async {
+    Queue.configure(
+      QueueConfig(
+        driver: 'mongo',
+        jobs: jobRegistry,
+        connection: set.name,
+        afterCommit: true,
+        connections: <String, QueueConfig>{'r': QueueConfig(driver: 'redis')},
+      ),
+    );
+    await expectLater(
+      _transaction(() => SendWelcomeEmail(userId: 1).dispatch()),
+      throwsStateError,
+    );
+    await _transaction(() async {
+      await SendWelcomeEmail(userId: 1).dispatch(afterCommit: false);
+      expect(await Queue.driver.pop('default'), isNull);
+    });
+    expect(await _count('jobs'), 1);
+  });
+
+  test('the fake works in a transaction', () async {
+    QueueFake fake = Queue.fake();
+    addTearDown(Queue.restore);
+    Queue.configure(QueueConfig(jobs: jobRegistry, afterCommit: true));
+    await _transaction(() => SendWelcomeEmail(userId: 1).dispatch());
+    fake.assertPushed<SendWelcomeEmail>();
+  });
+
   test('a queue that can not join the transaction throws', () async {
     for (QueueConfig config in <QueueConfig>[
       // sync would run the job before the commit

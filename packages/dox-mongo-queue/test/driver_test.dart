@@ -1,4 +1,5 @@
 import 'package:dox_mongo/dox_mongo.dart';
+import 'package:dox_mongo_queue/dox_mongo_queue.dart';
 import 'package:dox_queue/dox_queue.dart';
 import 'package:test/test.dart';
 
@@ -10,6 +11,26 @@ JobPayload _payload(String id, {String queue = 'default'}) {
 
 Future<void> _wait(int millis) {
   return Future<void>.delayed(Duration(milliseconds: millis));
+}
+
+enum _WorkerAct { fails, stops }
+
+/// Something happens between the push and the next step of `retry()`: a worker
+/// takes the job and it fails again, or the process stops.
+class _FastWorker extends MongoQueueDriver {
+  _FastWorker(String connection, this.act) : super(connection: connection);
+
+  final _WorkerAct act;
+
+  @override
+  Future<void> push(
+    JobPayload payload, {
+    Duration delay = Duration.zero,
+  }) async {
+    await super.push(payload, delay: delay);
+    if (act == _WorkerAct.stops) throw StateError('stopped');
+    await this.fail((await pop(payload.queue))!, 'second');
+  }
 }
 
 void main() {
@@ -178,6 +199,36 @@ void main() {
         expect((await driver.failed()).map(_id), <String>['c']);
         await driver.flush();
         expect(await driver.failed(), isEmpty);
+      });
+
+      test(
+        'a retried job that fails at once stays in the failed jobs',
+        () async {
+          await driver.push(_payload('a'));
+          await driver.fail((await driver.pop('default'))!, 'first');
+          expect(
+            await _FastWorker(store.name, _WorkerAct.fails).retry('a'),
+            isTrue,
+          );
+          expect((await driver.failed()).single.error, 'second');
+        },
+      );
+
+      test('a retry that stops after the push keeps both jobs', () async {
+        await driver.push(_payload('a'));
+        await driver.fail((await driver.pop('default'))!, 'first');
+        await expectLater(
+          _FastWorker(store.name, _WorkerAct.stops).retry('a'),
+          throwsStateError,
+        );
+        expect(await driver.failed(), hasLength(1));
+        expect((await driver.pop('default'))?.payload.id, 'a');
+      });
+
+      test('a pop that only the write concern refused gives the job', () async {
+        await driver.push(_payload('a'));
+        await store.failConcernOf('findAndModify');
+        expect((await driver.pop('default'))?.payload.id, 'a');
       });
 
       test('clear deletes the jobs of one queue', () async {

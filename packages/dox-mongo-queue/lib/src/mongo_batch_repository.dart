@@ -2,6 +2,8 @@ import 'package:dox_convert/dox_convert.dart';
 import 'package:dox_mongo/dox_mongo.dart';
 import 'package:dox_queue/dox_queue.dart';
 
+import 'session_line.dart';
+
 /// Keeps the batches of `Queue.batch()` in the `job_batches` collection, in the
 /// MongoDB connection of `QueueConfig.connection`.
 ///
@@ -18,27 +20,34 @@ class MongoBatchRepository implements BatchRepository {
   MongoCollection<BsonDocument> get _batches =>
       Mongo.database(_connection).collection(collection);
 
-  MongoSession? get _session => Mongo.session(_connection);
+  /// Runs [command] with the session of the open transaction, or with none.
+  Future<R> _run<R>(Future<R> Function(MongoSession? session) command) {
+    MongoSession? session = Mongo.session(_connection);
+    return SessionLine.run(session, () => command(session));
+  }
 
   @override
   Future<void> create(Batch batch) async {
     // no nulls: $min in cancel() needs a finished_at that is not there
-    await _batches.insertOne(
-      BsonDocument()
-        ..setString('_id', batch.id)
-        ..setString('name', batch.name)
-        ..setInt('total_jobs', batch.totalJobs)
-        ..setInt('pending_jobs', batch.pendingJobs)
-        ..setInt('failed_jobs', batch.failedJobs)
-        ..setString('options', jsonEncode(batch.options))
-        ..setDateTime('created_at', batch.createdAt),
-      session: _session,
+    BsonDocument document = BsonDocument()
+      ..setString('_id', batch.id)
+      ..setString('name', batch.name)
+      ..setInt('total_jobs', batch.totalJobs)
+      ..setInt('pending_jobs', batch.pendingJobs)
+      ..setInt('failed_jobs', batch.failedJobs)
+      ..setString('options', jsonEncode(batch.options))
+      ..setDateTime('created_at', batch.createdAt);
+    await _run(
+      (MongoSession? session) => _batches.insertOne(document, session: session),
     );
   }
 
   @override
-  Future<Batch?> find(String id) async =>
-      _read(await _batches.findOne(_byId(id), session: _session));
+  Future<Batch?> find(String id) async => _read(
+    await _run(
+      (MongoSession? session) => _batches.findOne(_byId(id), session: session),
+    ),
+  );
 
   /// One atomic update. Only a count of failed jobs that would go below 0 needs
   /// a second one.
@@ -85,11 +94,14 @@ class MongoBatchRepository implements BatchRepository {
 
   @override
   Future<void> finish(String id, DateTime at) async {
-    await _batches.updateOne(
-      _byId(id)..setNull('finished_at'),
-      BsonDocument()
-        ..setDocument(r'$set', BsonDocument()..setDateTime('finished_at', at)),
-      session: _session,
+    BsonDocument update = BsonDocument()
+      ..setDocument(r'$set', BsonDocument()..setDateTime('finished_at', at));
+    await _run(
+      (MongoSession? session) => _batches.updateOne(
+        _byId(id)..setNull('finished_at'),
+        update,
+        session: session,
+      ),
     );
   }
 
@@ -119,7 +131,10 @@ class MongoBatchRepository implements BatchRepository {
           ]),
         );
     }
-    return (await _batches.deleteMany(old, session: _session)).deletedCount;
+    MongoDeleteResult result = await _run(
+      (MongoSession? session) => _batches.deleteMany(old, session: session),
+    );
+    return result.deletedCount;
   }
 
   /// The batch after the change, or null when [filter] finds none.
@@ -131,14 +146,23 @@ class MongoBatchRepository implements BatchRepository {
   }) async {
     BsonDocument update = BsonDocument()..setDocument(operator, values);
     if (set != null) update.setDocument(r'$set', set);
-    return _read(
-      await _batches.findOneAndUpdate(
-        filter,
-        update,
-        returnNew: true,
-        session: _session,
-      ),
-    );
+    try {
+      return _read(
+        await _run(
+          (MongoSession? session) => _batches.findOneAndUpdate(
+            filter,
+            update,
+            returnNew: true,
+            session: session,
+          ),
+        ),
+      );
+    } on MongoWriteException catch (error) {
+      // The change is done, only not yet on enough servers. Nobody counts it
+      // again, so without this the batch would never end.
+      if (error.document case BsonDocument row) return _read(row);
+      rethrow;
+    }
   }
 
   static BsonDocument _byId(String id) => BsonDocument()..setString('_id', id);

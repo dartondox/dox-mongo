@@ -102,6 +102,8 @@ abstract final class MongoTestServer {
         '--tmpfs=/data/db',
         '--tmpfs=/data/configdb',
         'mongo:$version',
+        // for the fail points
+        '--setParameter=enableTestCommands=1',
         if (isSet) ...<String>['--replSet=dox', '--port=$port'],
       ]);
       if (result.exitCode == 0) return '$port';

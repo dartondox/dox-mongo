@@ -63,4 +63,9 @@ void main() {
     expect(await batches.cancel('b', later), isNull);
     expect(await batches.change('b', total: 1, onlyOpen: true), isNull);
   });
+
+  test('a count that only the write concern refused is not lost', () async {
+    await testStores.first.failConcernOf('findAndModify');
+    expect((await batches.change('b', pending: -1))!.pendingJobs, 99);
+  });
 }

@@ -35,21 +35,28 @@ class MarkJob extends DoxJob {
 
 /// An app with a queue in MongoDB, as a process or as an isolate.
 abstract final class MarkApp {
-  static QueueConfig config(Duration retryAfter) => QueueConfig(
-    driver: 'mongo',
-    jobs: const JobRegistry(<JobCodec>[
-      JobCodec('MarkJob', MarkJob, MarkJob.encode, MarkJob.decode),
-    ]),
-    retryAfter: retryAfter,
-  );
+  static QueueConfig config(Duration retryAfter, {bool inProcess = false}) =>
+      QueueConfig(
+        driver: 'mongo',
+        inProcess: inProcess,
+        jobs: const JobRegistry(<JobCodec>[
+          JobCodec('MarkJob', MarkJob, MarkJob.encode, MarkJob.decode),
+        ]),
+        retryAfter: retryAfter,
+      );
 
-  static AppConfig app(String url, Duration retryAfter) => AppConfig(
+  /// The queue provider is the first one, as the README says.
+  static AppConfig app(
+    String url,
+    Duration retryAfter, [
+    bool inProcess = false,
+  ]) => AppConfig(
     appKey: 'k' * 32,
     totalIsolate: 1,
     logger: const LoggerConfig(enabled: true),
     providers: <DoxProvider>[
+      MongoQueueProvider(config(retryAfter, inProcess: inProcess)),
       MongoProvider(url),
-      MongoQueueProvider(config(retryAfter)),
     ],
   );
 

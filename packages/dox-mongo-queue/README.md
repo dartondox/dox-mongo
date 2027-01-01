@@ -112,6 +112,10 @@ await Mongo.transaction(() async {
 
 You do not have to set `afterCommit`. A batch and a chain are also a part of the transaction.
 
+The job is a part of the transaction only when the queue and the transaction use the same MongoDB connection. If they do not, dispatch the job after the transaction.
+
+If one of your queue connections uses a different driver, `afterCommit: true` throws a `StateError` in a transaction. Then set `afterCommit: false` on the dispatch. This is safe for a `mongo` queue, because its jobs are always a part of the transaction.
+
 Dispatch a `ShouldBeUnique` job after the transaction. In a transaction, it throws a `StateError`.
 
 ## Use another MongoDB connection
@@ -126,7 +130,34 @@ QueueConfig queueConfig = QueueConfig(
 );
 ```
 
+A job is then a part of a transaction only if the transaction uses the same connection: `Mongo.transaction(body, connection: 'jobs')`. For all other transactions, dispatch the job after the transaction.
+
 If you have two queue connections, give each one its own database. Queue connections with the same database share their jobs.
+
+### If the connection string has a `readPreference`
+
+With a `readPreference`, a read can go to a server that does not have the last write. Then `retry` can miss a new failed job, and `Queue.batch()` can throw an error. Open a second connection without this option for the queue:
+
+```dart
+Mongo.open(mongoConfig);
+Mongo.open(
+  const MongoConfig(
+    name: 'jobs',
+    url: 'mongodb://db1,db2,db3/blog?replicaSet=rs0',
+  ),
+);
+```
+
+## Run the worker in the web server
+
+A small app can run its worker in the web server, with `inProcess: true` in the queue config. Dox stops the providers in their order. Put the queue provider before the MongoDB provider, so that the last jobs can end before the connection closes:
+
+```dart
+AppConfig appConfig = AppConfig(
+  // your other settings
+  providers: <DoxProvider>[AppQueueProvider(), MongoProvider()],
+);
+```
 
 ## The collections
 

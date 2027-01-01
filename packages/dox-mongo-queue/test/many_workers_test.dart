@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:dox_core/dox_core.dart' show AppConfig, DoxProvider;
 import 'package:dox_mongo/dox_mongo.dart';
 import 'package:dox_queue/dox_queue.dart';
 import 'package:test/test.dart';
@@ -129,6 +130,28 @@ void main() {
       contains('"number":2'),
     );
   }, skip: Platform.isWindows);
+
+  test('inProcess: with the queue provider first, the running job ends '
+      'before the connection closes', () async {
+    AppConfig app = MarkApp.app(url, const Duration(seconds: 90), true);
+    for (DoxProvider provider in app.providers) {
+      await provider.setup();
+    }
+    for (DoxProvider provider in app.providers) {
+      await provider.boot();
+    }
+    await MarkJob(1, millis: 4000).dispatch();
+    await Future<void>.delayed(const Duration(milliseconds: 3500));
+    for (DoxProvider provider in app.providers) {
+      await provider.shutdown();
+    }
+    MarkApp.open(url);
+    expect(await _done(), <int>[1]);
+    expect(
+      await Mongo.database().collection('jobs').findOne(BsonDocument()),
+      isNull,
+    );
+  });
 
   test('a pop reads only the job that it takes', () async {
     for (int i = 0; i < 50; i++) {

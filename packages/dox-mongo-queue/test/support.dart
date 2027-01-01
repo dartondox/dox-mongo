@@ -31,6 +31,28 @@ class TestStore {
   MongoCollection<BsonDocument> collection(String collection) =>
       Mongo.database(name).collection(collection);
 
+  /// The next [command] is done, and its answer has a write concern error.
+  Future<void> failConcernOf(String command) async {
+    await Mongo.client(name)
+        .database('admin')
+        .runCommand(
+          BsonDocument()
+            ..setString('configureFailPoint', 'failCommand')
+            ..setDocument('mode', BsonDocument()..setInt('times', 1))
+            ..setDocument(
+              'data',
+              BsonDocument()
+                ..setArray('failCommands', BsonArray.strings(<String>[command]))
+                ..setDocument(
+                  'writeConcernError',
+                  BsonDocument()
+                    ..setInt('code', 64)
+                    ..setString('errmsg', 'waiting for replication timed out'),
+                ),
+            ),
+        );
+  }
+
   /// Deletes all jobs and batches.
   Future<void> reset() async {
     for (String each in <String>['jobs', 'failed_jobs', 'job_batches']) {
