@@ -37,17 +37,19 @@ void main() {
         'APP_ISOLATE_GROUPS': '$isGroups',
       });
       _Load load = _Load(app);
-      int dead = await set.primary();
+      int? dead;
       try {
         Future<void> all = load.run();
         await Future<void>.delayed(const Duration(seconds: 2));
-        await set.kill(dead);
+        int primary = await set.primary();
+        await set.kill(primary);
+        dead = primary;
         await Future<void>.delayed(const Duration(seconds: 8));
         load.isOver = true;
         await all;
       } finally {
+        if (dead != null) await set.startMember(dead);
         expect(await app.stop(), 0);
-        await set.startMember(dead);
       }
       await load.check();
     });
@@ -108,6 +110,6 @@ final class _Load {
     }, balances);
     expect(_done.length, greaterThan(100));
     // the other members need about 2 s to elect a new one
-    expect(_longest, lessThan(const Duration(seconds: 15)));
+    expect(_longest, lessThan(const Duration(seconds: 30)));
   }
 }

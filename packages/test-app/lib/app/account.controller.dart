@@ -12,9 +12,10 @@ class AccountController {
             .firstOrFail();
         from.balance = from.balance! - 1;
         await from.save();
-        await Account().where(AccountFields.name, dto.to).update(
+        int found = await Account().where(AccountFields.name, dto.to).update(
           <Change<Account>>[AccountFields.balance.increment()],
         );
+        if (found == 0) throw StateError('no account ${dto.to}');
         Transfer transfer = Transfer()
           ..code = dto.code
           ..from = dto.from
