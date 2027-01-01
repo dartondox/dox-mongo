@@ -3,6 +3,7 @@ import 'package:dox_mongo/dox_mongo.dart';
 import 'package:dox_queue/dox_queue.dart';
 
 import 'session_line.dart';
+import 'written.dart';
 
 /// Keeps the batches of `Queue.batch()` in the `job_batches` collection, in the
 /// MongoDB connection of `QueueConfig.connection`.
@@ -38,7 +39,8 @@ class MongoBatchRepository implements BatchRepository {
       ..setString('options', jsonEncode(batch.options))
       ..setDateTime('created_at', batch.createdAt);
     await _run(
-      (MongoSession? session) => _batches.insertOne(document, session: session),
+      (MongoSession? session) =>
+          Written.run(() => _batches.insertOne(document, session: session)),
     );
   }
 
@@ -97,10 +99,12 @@ class MongoBatchRepository implements BatchRepository {
     BsonDocument update = BsonDocument()
       ..setDocument(r'$set', BsonDocument()..setDateTime('finished_at', at));
     await _run(
-      (MongoSession? session) => _batches.updateOne(
-        _byId(id)..setNull('finished_at'),
-        update,
-        session: session,
+      (MongoSession? session) => Written.run(
+        () => _batches.updateOne(
+          _byId(id)..setNull('finished_at'),
+          update,
+          session: session,
+        ),
       ),
     );
   }
@@ -131,10 +135,10 @@ class MongoBatchRepository implements BatchRepository {
           ]),
         );
     }
-    MongoDeleteResult result = await _run(
-      (MongoSession? session) => _batches.deleteMany(old, session: session),
+    return _run(
+      (MongoSession? session) =>
+          Written.count(() => _batches.deleteMany(old, session: session)),
     );
-    return result.deletedCount;
   }
 
   /// The batch after the change, or null when [filter] finds none.

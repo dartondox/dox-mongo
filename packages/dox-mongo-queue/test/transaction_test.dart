@@ -177,6 +177,56 @@ void main() {
     expect(await _count('job_batches'), 30);
   });
 
+  group('a server that refuses the jobs', () {
+    Future<void> validate(BsonDocument validator) async {
+      await Mongo.database(set.name).runCommand(
+        BsonDocument()
+          ..setString('collMod', 'jobs')
+          ..setDocument('validator', validator),
+      );
+    }
+
+    setUp(() async {
+      await SendWelcomeEmail(userId: 1).dispatch();
+      await validate(BsonDocument()..setString('queue', 'no'));
+    });
+    tearDown(() => validate(BsonDocument()));
+
+    test('ends the transaction with that error', () async {
+      int runs = 0;
+      await expectLater(
+        _transaction(() async {
+          if (++runs > 3) throw StateError('the body runs again and again');
+          await Queue.batch(<DoxJob>[SendWelcomeEmail(userId: 1)]).dispatch();
+        }),
+        throwsA(
+          isA<MongoWriteException>().having(
+            (MongoWriteException e) => e.code,
+            'code',
+            121,
+          ),
+        ),
+      );
+      expect(runs, 1);
+      expect(await _count('job_batches'), 0);
+    });
+  });
+
+  test('a command that can go again runs the body again', () async {
+    await SendWelcomeEmail(userId: 1).dispatch();
+    int runs = 0;
+    await set.failTransactionOf('insert');
+    await _transaction(() async {
+      runs++;
+      await Future.wait(<Future<void>>[
+        SendWelcomeEmail(userId: 2).dispatch(),
+        SendWelcomeEmail(userId: 3).dispatch(),
+      ]);
+    });
+    expect(runs, 2);
+    expect(await _count('jobs'), 3);
+  });
+
   test('afterCommit: false works next to a redis connection', () async {
     Queue.configure(
       QueueConfig(

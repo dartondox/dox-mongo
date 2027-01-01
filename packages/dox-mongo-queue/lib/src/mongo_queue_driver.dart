@@ -2,6 +2,7 @@ import 'package:dox_mongo/dox_mongo.dart';
 import 'package:dox_queue/dox_queue.dart';
 
 import 'session_line.dart';
+import 'written.dart';
 
 /// Keeps jobs in the `jobs` collection and failed jobs in the `failed_jobs`
 /// collection, through a connection of `Mongo`.
@@ -93,7 +94,7 @@ class MongoQueueDriver extends QueueDriver implements MultiQueuePop, BulkPush {
     BsonDocument document = _document(payload, QueueDriver.now(), delay);
     await SessionLine.run(
       session,
-      () => jobs.insertOne(document, session: session),
+      () => Written.run(() => jobs.insertOne(document, session: session)),
     );
   }
 
@@ -128,8 +129,11 @@ class MongoQueueDriver extends QueueDriver implements MultiQueuePop, BulkPush {
         () => jobs.insertMany(documents, session: outer),
       );
     } else if (await _hasTransactions()) {
-      await Mongo.client(connection).transaction<void>(
-        (MongoSession session) => jobs.insertMany(documents, session: session),
+      await Written.run(
+        () => Mongo.client(connection).transaction<void>(
+          (MongoSession session) =>
+              jobs.insertMany(documents, session: session),
+        ),
       );
     } else {
       await _insertOrUndo(jobs, documents);
@@ -141,7 +145,7 @@ class MongoQueueDriver extends QueueDriver implements MultiQueuePop, BulkPush {
     List<BsonDocument> documents,
   ) async {
     try {
-      await jobs.insertMany(documents);
+      await Written.run(() => jobs.insertMany(documents));
     } catch (_) {
       try {
         await jobs.bulkWrite(<MongoWrite<BsonDocument>>[
@@ -262,7 +266,8 @@ class MongoQueueDriver extends QueueDriver implements MultiQueuePop, BulkPush {
 
   @override
   Future<void> delete(ReservedJob job) async {
-    await (await _jobs()).deleteOne(_byId(_refOf(job).$1));
+    MongoCollection<BsonDocument> jobs = await _jobs();
+    await Written.run(() => jobs.deleteOne(_byId(_refOf(job).$1)));
   }
 
   /// Only when the job is still reserved by this pop. After [clear] it is gone,
@@ -270,18 +275,21 @@ class MongoQueueDriver extends QueueDriver implements MultiQueuePop, BulkPush {
   @override
   Future<void> release(ReservedJob job, Duration delay) async {
     (ObjectId, int) ref = _refOf(job);
-    await (await _jobs()).updateOne(
-      _byId(ref.$1)..setInt('attempts', ref.$2),
-      BsonDocument()..setDocument(
-        r'$set',
-        BsonDocument()
-          ..setNull('reserved_at')
-          ..setDateTime(
-            'available_at',
-            _time(QueueDriver.now() + delay.inMilliseconds),
-          )
-          ..setInt('attempts', job.attempts)
-          ..setString('payload', job.payload.encode()),
+    MongoCollection<BsonDocument> jobs = await _jobs();
+    await Written.run(
+      () => jobs.updateOne(
+        _byId(ref.$1)..setInt('attempts', ref.$2),
+        BsonDocument()..setDocument(
+          r'$set',
+          BsonDocument()
+            ..setNull('reserved_at')
+            ..setDateTime(
+              'available_at',
+              _time(QueueDriver.now() + delay.inMilliseconds),
+            )
+            ..setInt('attempts', job.attempts)
+            ..setString('payload', job.payload.encode()),
+        ),
       ),
     );
   }
@@ -300,7 +308,9 @@ class MongoQueueDriver extends QueueDriver implements MultiQueuePop, BulkPush {
       // another one for each failure of the job, for retry()
       ..setObjectId('failure_id', ObjectId());
     if (queueConnection case String name) failed.setString('connection', name);
-    await _failed.replaceOne(_byJobId(payload.id), failed, upsert: true);
+    await Written.run(
+      () => _failed.replaceOne(_byJobId(payload.id), failed, upsert: true),
+    );
     await delete(job);
   }
 
@@ -344,11 +354,11 @@ class MongoQueueDriver extends QueueDriver implements MultiQueuePop, BulkPush {
 
   Future<bool> _forget(BsonDocument filter) async {
     MongoSession? session = Mongo.session(connection);
-    MongoDeleteResult result = await SessionLine.run(
+    int deleted = await SessionLine.run(
       session,
-      () => _failed.deleteOne(filter, session: session),
+      () => Written.count(() => _failed.deleteOne(filter, session: session)),
     );
-    return result.deletedCount > 0;
+    return deleted > 0;
   }
 
   static BsonDocument _byJobId(String id) =>
@@ -356,7 +366,7 @@ class MongoQueueDriver extends QueueDriver implements MultiQueuePop, BulkPush {
 
   @override
   Future<void> flush() async {
-    await _failed.deleteMany(BsonDocument());
+    await Written.run(() => _failed.deleteMany(BsonDocument()));
   }
 
   /// how many unique jobs [clear] deletes with one command
@@ -382,38 +392,43 @@ class MongoQueueDriver extends QueueDriver implements MultiQueuePop, BulkPush {
           )
           .toList();
       if (unique.isEmpty) break;
-      MongoDeleteResult result = await jobs.deleteMany(
-        BsonDocument()..setDocument(
-          '_id',
-          BsonDocument()..setArray(
-            r'$in',
-            BsonArray(<BsonValue>[
-              for (BsonDocument job in unique) job.getObjectId('_id'),
-            ]),
+      total += await Written.count(
+        () => jobs.deleteMany(
+          BsonDocument()..setDocument(
+            '_id',
+            BsonDocument()..setArray(
+              r'$in',
+              BsonArray(<BsonValue>[
+                for (BsonDocument job in unique) job.getObjectId('_id'),
+              ]),
+            ),
           ),
         ),
       );
-      total += result.deletedCount;
       for (BsonDocument job in unique) {
         await freeUniqueLockOf(job.getString('payload'));
       }
     }
-    MongoDeleteResult rest = await jobs.deleteMany(
-      BsonDocument()
-        ..setString('queue', queue)
-        ..setDocument('unique', BsonDocument()..setBool(r'$exists', false)),
-    );
-    return total + rest.deletedCount;
+    return total +
+        await Written.count(
+          () => jobs.deleteMany(
+            BsonDocument()
+              ..setString('queue', queue)
+              ..setDocument(
+                'unique',
+                BsonDocument()..setBool(r'$exists', false),
+              ),
+          ),
+        );
   }
 
   @override
-  Future<int> pruneFailed(DateTime before) async {
-    MongoDeleteResult result = await _failed.deleteMany(
+  Future<int> pruneFailed(DateTime before) => Written.count(
+    () => _failed.deleteMany(
       BsonDocument()
         ..setDocument('failed_at', BsonDocument()..setDateTime(r'$lt', before)),
-    );
-    return result.deletedCount;
-  }
+    ),
+  );
 
   /// The id of the job, and its attempts at the pop.
   static (ObjectId, int) _refOf(ReservedJob job) => job.ref as (ObjectId, int);

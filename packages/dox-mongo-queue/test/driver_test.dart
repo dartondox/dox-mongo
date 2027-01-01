@@ -231,6 +231,63 @@ void main() {
         expect((await driver.pop('default'))?.payload.id, 'a');
       });
 
+      group('only the write concern refused', () {
+        test('an insert', () async {
+          await store.failConcernOf('insert');
+          await driver.push(_payload('a'));
+          expect((await driver.pop('default'))?.payload.id, 'a');
+        });
+
+        test('a push of many', () async {
+          // a replica set does it in a transaction
+          await store.failConcernOf(
+            store.isReplicaSet ? 'commitTransaction' : 'insert',
+            code: 100,
+          );
+          await (driver as BulkPush).pushAll(<JobPayload>[_payload('a')]);
+          expect((await driver.pop('default'))?.payload.id, 'a');
+        });
+
+        test('an update', () async {
+          await driver.push(_payload('a'));
+          await store.failConcernOf('update');
+          await driver.release((await driver.pop('default'))!, Duration.zero);
+          ReservedJob job = (await driver.pop('default'))!;
+          await store.failConcernOf('update');
+          await driver.fail(job, 'boom');
+          expect(await driver.failed(), hasLength(1));
+          expect(await driver.clear('default'), 0);
+        });
+
+        test('a delete', () async {
+          await driver.push(_payload('a'));
+          ReservedJob job = (await driver.pop('default'))!;
+          await store.failConcernOf('delete');
+          await driver.delete(job);
+          expect(await driver.clear('default'), 0);
+        });
+
+        test('a delete with a count', () async {
+          await driver.push(_payload('a'));
+          await driver.fail((await driver.pop('default'))!, 'boom');
+          await store.failConcernOf('delete');
+          expect(await driver.forget('a'), isTrue);
+          await driver.push(_payload('b'));
+          await store.failConcernOf('delete');
+          expect(await driver.clear('default'), 1);
+        });
+      });
+
+      test('a write that can be rolled back is an error', () async {
+        // the primary steps down. On a replica set the driver tries two times.
+        int times = store.isReplicaSet ? 2 : 1;
+        await store.failConcernOf('delete', code: 11602, times: times);
+        await expectLater(
+          driver.forget('a'),
+          throwsA(isA<MongoWriteException>()),
+        );
+      });
+
       test('clear deletes the jobs of one queue', () async {
         await driver.push(_payload('a'));
         await driver.push(_payload('b'), delay: const Duration(minutes: 1));

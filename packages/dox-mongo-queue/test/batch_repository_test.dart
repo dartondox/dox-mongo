@@ -68,4 +68,24 @@ void main() {
     await testStores.first.failConcernOf('findAndModify');
     expect((await batches.change('b', pending: -1))!.pendingJobs, 99);
   });
+
+  test('a finish that only the write concern refused is done', () async {
+    await testStores.first.failConcernOf('update');
+    await batches.finish('b', start);
+    expect((await batches.find('b'))!.finishedAt, start);
+  });
+
+  test('a prune that only the write concern refused is counted', () async {
+    await batches.finish('b', start);
+    await testStores.first.failConcernOf('delete');
+    expect(await batches.prune(later), 1);
+  });
+
+  test('a create that only the write concern refused is done', () async {
+    Batch batch = (await batches.find('b'))!;
+    await testStores.first.reset();
+    await testStores.first.failConcernOf('insert');
+    await batches.create(batch);
+    expect((await batches.find('b'))?.name, 'import');
+  });
 }

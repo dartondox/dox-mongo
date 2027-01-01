@@ -32,24 +32,39 @@ class TestStore {
       Mongo.database(name).collection(collection);
 
   /// The next [command] is done, and its answer has a write concern error.
-  Future<void> failConcernOf(String command) async {
+  Future<void> failConcernOf(String command, {int code = 64, int times = 1}) =>
+      _failPoint(
+        BsonDocument()..setInt('times', times),
+        BsonDocument()
+          ..setArray('failCommands', BsonArray.strings(<String>[command]))
+          ..setDocument(
+            'writeConcernError',
+            BsonDocument()
+              ..setInt('code', code)
+              ..setString('errmsg', 'waiting for replication timed out'),
+          ),
+      );
+
+  /// The next [command] is not done: a write conflict with another transaction.
+  Future<void> failTransactionOf(String command) => _failPoint(
+    BsonDocument()..setInt('times', 1),
+    BsonDocument()
+      ..setArray('failCommands', BsonArray.strings(<String>[command]))
+      ..setInt('errorCode', 112)
+      ..setArray(
+        'errorLabels',
+        BsonArray.strings(<String>[MongoException.transient]),
+      ),
+  );
+
+  Future<void> _failPoint(BsonDocument mode, BsonDocument data) async {
     await Mongo.client(name)
         .database('admin')
         .runCommand(
           BsonDocument()
             ..setString('configureFailPoint', 'failCommand')
-            ..setDocument('mode', BsonDocument()..setInt('times', 1))
-            ..setDocument(
-              'data',
-              BsonDocument()
-                ..setArray('failCommands', BsonArray.strings(<String>[command]))
-                ..setDocument(
-                  'writeConcernError',
-                  BsonDocument()
-                    ..setInt('code', 64)
-                    ..setString('errmsg', 'waiting for replication timed out'),
-                ),
-            ),
+            ..setDocument('mode', mode)
+            ..setDocument('data', data),
         );
   }
 

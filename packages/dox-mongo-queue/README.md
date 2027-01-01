@@ -112,6 +112,8 @@ await Mongo.transaction(() async {
 
 You do not have to set `afterCommit`. A batch and a chain are also a part of the transaction.
 
+In a transaction, `await` each dispatch alone. Do not put a dispatch in one `Future.wait` with model queries.
+
 The job is a part of the transaction only when the queue and the transaction use the same MongoDB connection. If they do not, dispatch the job after the transaction.
 
 If one of your queue connections uses a different driver, `afterCommit: true` throws a `StateError` in a transaction. Then set `afterCommit: false` on the dispatch. This is safe for a `mongo` queue, because its jobs are always a part of the transaction.
