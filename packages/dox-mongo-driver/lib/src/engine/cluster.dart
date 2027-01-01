@@ -263,6 +263,11 @@ final class Cluster extends WatchListener {
     command.serverSession?.used();
   }
 
+  /// A primary that steps down refuses commands some milliseconds before it has
+  /// another `topologyVersion`. By that version the error is an old one, so the
+  /// server is still the primary here. The only retry must not go there too.
+  static const Duration _stepPause = Duration(milliseconds: 100);
+
   /// Looks at [error]: what it says about the server, and if [command] goes out
   /// again. True: it does.
   bool _handle(
@@ -272,6 +277,7 @@ final class Cluster extends WatchListener {
   ) {
     MongoServer server = command.server!;
     PoolConnection? sentOn = command.sentOn;
+    bool isEarly = false;
     if (sentOn != null) {
       if (RetryRules.hasNoAnswer(error)) {
         command.serverSession?.isDirty = true;
@@ -283,7 +289,10 @@ final class Cluster extends WatchListener {
           command.topologyVersion,
           sentOn.generation,
         );
-        if (bad != null) report(bad);
+        if (bad != null) {
+          report(bad);
+          isEarly = bad.isState && server.state.kind != ServerKind.unknown;
+        }
       }
     }
     if (isClosed || command.isCancelled || command.cancelled) return false;
@@ -296,6 +305,7 @@ final class Cluster extends WatchListener {
       ..reset()
       ..waits = true;
     Duration pause = rules.pause;
+    if (isEarly && pause < _stepPause) pause = _stepPause;
     // not now: the connection still works on the error
     pause == Duration.zero
         ? scheduleMicrotask(() => _again(command))

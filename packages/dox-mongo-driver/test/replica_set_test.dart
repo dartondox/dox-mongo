@@ -343,12 +343,12 @@ void main() {
       String what,
       Future<void> Function() failure, {
       String options = '',
+      int time = 12000,
     }) async {
       MongoClient client = open('appName=load$options');
       await client
           .database(Failover.database)
           .runCommand(Doc('{"dropDatabase":1}'));
-      const int time = 12000;
       int handle = client.handle;
       Future<List<Failover>> work = Future.wait(<Future<Failover>>[
         for (int i = 0; i < 2; i++) _spawn(handle, 'same$i', time),
@@ -387,7 +387,14 @@ void main() {
     });
 
     test('the primary steps down under load', () async {
-      await underLoad('step down', set.stepDown);
+      // more than once: it refuses writes some milliseconds before its news
+      await underLoad('step down', () async {
+        for (int i = 0; i < 3; i++) {
+          await set.stepDown(2);
+          await Future<void>.delayed(const Duration(seconds: 3));
+          await set.isReady();
+        }
+      }, time: 15000);
     });
 
     test('the primary hangs under load', () async {
@@ -402,8 +409,9 @@ void main() {
 
     test('no primary: reads go on, a write waits for one', () async {
       int primary = await set.primary();
-      MongoClient client = open('readPreference=primaryPreferred');
+      MongoClient client = open('readPreference=primaryPreferred&w=3');
       MongoCollection<BsonDocument> rows = await empty(client, 'none');
+      // on all three
       await rows.insertOne(Doc('{"_id":1}'));
       List<int> dead = <int>[
         primary,

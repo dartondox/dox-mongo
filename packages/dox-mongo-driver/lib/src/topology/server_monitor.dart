@@ -236,6 +236,19 @@ final class ServerMonitor {
     if (_resting != null) _wakeAfter(_shortest - _sinceCheck.elapsed);
   }
 
+  Timer? _doubt;
+
+  /// The server said that it has another state, with no version of it.
+  ///
+  /// It mostly sends the news by itself. To ask again at once would be too
+  /// early: a primary that steps down still says for some milliseconds that it
+  /// is one. But when its state is the old one there are no news, and the check
+  /// that runs would take until the next heartbeat.
+  void doubt() {
+    request();
+    if (_resting == null) _doubt ??= Timer(_shortest, cancel);
+  }
+
   void _wakeAfter(Duration time) {
     _timer?.cancel();
     _timer = Timer(time.isNegative ? Duration.zero : time, _wake);
@@ -259,6 +272,8 @@ final class ServerMonitor {
     while (!_isStopped) {
       int round = _round;
       ServerState state = await _check(last);
+      _doubt?.cancel();
+      _doubt = null;
       if (_isStopped) return;
       if (round != _round) {
         // cancelled: its owner knows why
