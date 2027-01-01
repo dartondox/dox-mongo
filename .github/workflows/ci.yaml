@@ -56,6 +56,9 @@ jobs:
       - name: Model tests
         working-directory: packages/dox-mongo
         run: dart test --concurrency=1
+      - name: Cache tests
+        working-directory: packages/dox-mongo-cache
+        run: dart test --concurrency=1
       - name: App tests
         working-directory: packages/test-app
         run: dart test --concurrency=1
