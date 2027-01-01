@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.1
 
 - First version.
 - BSON: `BsonDocument`, `BsonReader`, `BsonWriter`, `ObjectId`, `Decimal128` and Extended JSON.

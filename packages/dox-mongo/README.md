@@ -4,6 +4,8 @@ MongoDB models for [Dox](https://dartondox.dev). You write a class, and you get 
 
 It works with MongoDB 7.0 or newer.
 
+This is an alpha version: the API can change before the first stable version.
+
 ## Install
 
 ```bash

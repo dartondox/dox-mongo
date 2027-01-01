@@ -2,6 +2,8 @@
 
 A MongoDB driver in pure Dart. It uses one connection pool for all isolates of a process.
 
+This is an alpha version: the API can change before the first stable version.
+
 This package is the driver only. For typed models and a query builder, use `dox_mongo`.
 
 The driver connects to one server or to a replica set, MongoDB 7.0 or newer. It does not support sharded clusters.
