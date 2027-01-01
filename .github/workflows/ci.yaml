@@ -70,13 +70,6 @@ jobs:
       - run: ci/use-siblings.sh
       - run: ci/get-specs.sh
       - run: dart pub get
-      - name: DIAG
-        run: |
-          cp ci/diag.dart packages/dox-mongo-driver/test/diag.dart
-          (cd packages/dox-mongo-driver && dart run test/diag.dart) || true
-          rm packages/dox-mongo-driver/test/diag.dart
-          powershell -Command "Get-DnsClientServerAddress | fl; Get-DnsClientGlobalSetting | fl; Resolve-DnsName -Type SRV _mongodb._tcp.test4.test.build.10gen.cc; Resolve-DnsName -Type SRV -Server 8.8.8.8 _mongodb._tcp.test4.test.build.10gen.cc" || true
-          nslookup -type=SRV -debug _mongodb._tcp.test4.test.build.10gen.cc. || true
       - name: Driver tests
         working-directory: packages/dox-mongo-driver
         run: |

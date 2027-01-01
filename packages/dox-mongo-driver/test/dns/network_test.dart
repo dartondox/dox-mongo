@@ -93,15 +93,18 @@ void main() {
   });
 
   test('a name that is not there has no records', () async {
-    // no such name. Windows first gave a timeout here.
-    for (String name in <String>['test4', 'nope-1', 'nope-2']) {
+    // The second time it is in the cache of the system. Windows then gave a
+    // timeout.
+    for (String name in <String>['test4', 'nope-1', 'nope-1']) {
       expect(
         await lookup.srv('_mongodb._tcp.$name.test.build.10gen.cc'),
         isEmpty,
       );
     }
     // the name has other records
-    expect(await lookup.txt('test1.test.build.10gen.cc'), isEmpty);
+    for (int i = 0; i < 2; i++) {
+      expect(await lookup.txt('test1.test.build.10gen.cc'), isEmpty);
+    }
   });
 
   test('the time limit', () async {
