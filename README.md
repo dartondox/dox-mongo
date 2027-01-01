@@ -6,3 +6,4 @@ MongoDB for [Dox](https://dartondox.dev). This is an alpha version: the API can 
 - `dox_mongo_builder`: writes the code of the models. A dev dependency of the app.
 - `dox_mongo_cache`: a cache store for `dox_cache`, with locks and sessions.
 - `dox_mongo_driver`: the driver, in pure Dart on `dox_io`.
+- `dox_mongo_queue`: keeps the jobs of `dox_queue` in MongoDB.
