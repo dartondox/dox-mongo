@@ -1,0 +1,14 @@
+builders:
+  # the code of the @MongoModel() and @Embedded() classes, in the `.g.dart`
+  # part of their file. The code of dox_builder goes in the same part.
+  dox_mongo_builder:
+    import: "package:dox_mongo_builder/dox_mongo_builder.dart"
+    builder_factories: ["buildDoxMongo"]
+    build_extensions: { ".dart": [".dox_mongo.g.part"] }
+    auto_apply: dependents
+    build_to: cache
+    applies_builders: ["source_gen|combining_builder"]
+    # models live in lib/. A package with them in test/ too sets generate_for
+    # for dox_mongo_builder in its own build.yaml.
+    defaults:
+      generate_for: ["lib/**"]

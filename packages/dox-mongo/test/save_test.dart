@@ -1,0 +1,374 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dox_mongo/dox_mongo.dart';
+import 'package:test/test.dart';
+
+import 'models/author.dart';
+import 'models/others.dart';
+import 'models/post.dart';
+import 'mongo_server.dart';
+
+/// The document as it is in the database.
+Future<BsonDocument> raw(String collection, ObjectId id) async =>
+    (await Mongo.database()
+        .collection(collection)
+        .findOne(BsonDocument()..setObjectId('_id', id)))!;
+
+void main() {
+  setUpAll(() => MongoTestServer.open('save'));
+  tearDownAll(Mongo.close);
+
+  test('save() inserts, and find() reads the same', () async {
+    Post post = Post()
+      ..title = 'Hello'
+      ..author = const Author(name: 'Aye', city: 'Yangon')
+      ..tags = <String>['a', 'b']
+      ..rating = 4.5
+      ..secret = 'x'
+      ..note = 'not stored'
+      ..comments = <Comment>[
+        Comment('nice', likes: 2)
+          ..replies = <Comment>[Comment('thanks')..by = post0],
+      ];
+    expect(post.exists, isFalse);
+    expect(await post.save(), isTrue);
+    expect(post.exists, isTrue);
+    expect(post.isDirty(), isFalse);
+
+    BsonDocument row = await raw('posts', post.id!);
+    expect(row.names, <String>[
+      '_id',
+      'title',
+      'author',
+      'tags',
+      'rating',
+      'status',
+      'comments',
+      'pw',
+      'created_at',
+      'updated_at',
+    ]);
+    expect(row.getString('status'), 'draft');
+    expect(row.getDocument('author').names, <String>['name', 'city']);
+
+    Post one = (await Post().find(post.id!))!;
+    expect(one.title, 'Hello');
+    expect(one.views, isNull);
+    expect(one.author!.city, 'Yangon');
+    expect(one.tags, <String>['a', 'b']);
+    expect(one.rating, 4.5);
+    expect(one.secret, 'x');
+    expect(one.note, isNull);
+    expect(one.comments!.single.likes, 2);
+    expect(one.comments!.single.replies!.single.by!.name, 'Su');
+    expect(one.createdAt, post.createdAt);
+    expect(one.createdAt!.isUtc, isTrue);
+    expect(one.isDirty(), isFalse);
+  });
+
+  test('all other types', () async {
+    AllTypes row = AllTypes()
+      ..isGood = false
+      ..price = Decimal128.parse('1.10')
+      ..bytes = Uint8List.fromList(<int>[1, 2])
+      ..data = (BsonDocument()..setString(r'$gt', 'x'))
+      ..times = <DateTime>[DateTime.utc(2027)]
+      ..matrix = <List<int>>[
+        <int>[1],
+        <int>[],
+      ]
+      ..writer = const Author(name: 'Aye');
+    await row.save();
+    expect(row.createdAt, isNull);
+    AllTypes one = (await AllTypes().find(row.id!))!;
+    expect(one.isGood, isFalse);
+    expect('${one.price}', '1.10');
+    expect(one.bytes, <int>[1, 2]);
+    expect(one.data!.getString(r'$gt'), 'x');
+    expect(one.times, <DateTime>[DateTime.utc(2027)]);
+    expect(one.matrix, <List<int>>[
+      <int>[1],
+      <int>[],
+    ]);
+    expect(one.writer!.city, isNull);
+    expect(one.count2, 7);
+    expect(one.isDirty(), isFalse);
+    // each one changes in place
+    one.bytes![0] = 9;
+    expect(one.isDirty(), isTrue);
+    one.bytes![0] = 1;
+    expect(one.isDirty(), isFalse);
+    one.data!.setString('more', '');
+    expect(one.isDirty(), isTrue);
+    await one.save();
+    one.matrix![1].add(5);
+    await one.save();
+    expect((await AllTypes().find(row.id!))!.matrix![1], <int>[5]);
+    expect((await raw('all_types', row.id!)).contains('updated_at'), isFalse);
+    expect(jsonDecode(jsonEncode(one)), <String, Object?>{
+      'id': '${row.id}',
+      'is_good': false,
+      'price': '1.10',
+      'bytes': <int>[1, 2],
+      'data': <String, Object?>{r'$gt': 'x', 'more': ''},
+      'times': <String>['2027-01-01T00:00:00.000Z'],
+      'matrix': <List<int>>[
+        <int>[1],
+        <int>[5],
+      ],
+      'writer': <String, Object?>{'name': 'Aye', 'city': null},
+      'count2': 7,
+    });
+  });
+
+  group('save() sends only what changed', () {
+    late Post post;
+
+    setUp(() async {
+      post = Post()
+        ..title = 'a'
+        ..views = 1
+        ..tags = <String>['x']
+        ..author = const Author(name: 'Aye', city: 'Yangon')
+        ..comments = <Comment>[Comment('one')];
+      await post.save();
+      post = (await Post().find(post.id!))!;
+    });
+
+    /// Changes [name] behind the back of [post]: a save that sends it too
+    /// would write over this.
+    Future<void> other(String name, BsonValue value) => Mongo.database()
+        .collection('posts')
+        .updateOne(
+          BsonDocument()..setObjectId('_id', post.id!),
+          BsonDocument()
+            ..setDocument(r'$set', BsonDocument()..set(name, value)),
+        );
+
+    test('one field', () async {
+      await other('title', const BsonString('from another request'));
+      post.views = 2;
+      DateTime before = post.updatedAt!;
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await post.save();
+      expect(post.updatedAt!.isAfter(before), isTrue);
+      BsonDocument row = await raw('posts', post.id!);
+      expect(row.getString('title'), 'from another request');
+      expect(row.getInt('views'), 2);
+      expect(row.getDateTime('updated_at'), post.updatedAt);
+    });
+
+    test('nothing: no write, and the same updated_at', () async {
+      DateTime before = post.updatedAt!;
+      await other('updated_at', BsonDateTime(DateTime.utc(2000)));
+      post
+        ..tags = <String>['x']
+        ..author = const Author(name: 'Aye', city: 'Yangon');
+      await post.save();
+      expect(post.updatedAt, before);
+      BsonDocument row = await raw('posts', post.id!);
+      expect(row.getDateTime('updated_at'), DateTime.utc(2000));
+    });
+
+    test('a list and a document that changed in place', () async {
+      await other('views', BsonInt32(50));
+      post.tags!.add('y');
+      post.comments!.first.likes = 8;
+      await post.save();
+      BsonDocument row = await raw('posts', post.id!);
+      expect(row.getInt('views'), 50);
+      expect('${row.getArray('tags')}', '["x","y"]');
+      Post read = (await Post().find(post.id!))!;
+      expect(read.comments!.first.likes, 8);
+      // the saved values are new ones too
+      post.tags!.add('z');
+      expect(post.isDirty(), isTrue);
+    });
+
+    test('an embedded document goes as a whole', () async {
+      await other('author.city', const BsonString('Bago'));
+      post.author = const Author(name: 'Su');
+      await post.save();
+      expect(
+        '${(await raw('posts', post.id!)).getDocument('author')}',
+        '{"name":"Su"}',
+      );
+    });
+
+    test('null removes the field', () async {
+      post.title = null;
+      await post.save();
+      expect((await raw('posts', post.id!)).contains('title'), isFalse);
+      expect((await Post().find(post.id!))!.title, isNull);
+    });
+
+    test('a time of the app stays', () async {
+      post.updatedAt = DateTime.utc(2001);
+      await post.save();
+      expect((await Post().find(post.id!))!.updatedAt, DateTime.utc(2001));
+    });
+
+    test('a failed save leaves the model as it was', () async {
+      await Post().createIndexes();
+      await (Post()
+            ..title = 'taken'
+            ..status = Status.live)
+          .save();
+      DateTime before = post.updatedAt!;
+      post
+        ..title = 'taken'
+        ..status = Status.live;
+      await expectLater(
+        post.save(),
+        throwsA(
+          isA<MongoWriteException>().having(
+            (MongoWriteException e) => e.isDuplicateKey,
+            'isDuplicateKey',
+            isTrue,
+          ),
+        ),
+      );
+      expect(post.isDirty(), isTrue);
+      expect(post.updatedAt, before);
+    });
+
+    test('refresh() reads all again', () async {
+      await other('title', const BsonString('new'));
+      post.views = 99;
+      expect(await post.refresh(), same(post));
+      expect(post.title, 'new');
+      expect(post.views, 1);
+      expect(post.isDirty(), isFalse);
+      await post.delete();
+      await expectLater(post.refresh(), throwsA(isA<ModelNotFoundException>()));
+    });
+
+    test('update() of a model changes the document and the object', () async {
+      await other('views', BsonInt32(10));
+      post.title = 'not saved yet';
+      int count = await post.update(<Change<Post>>[
+        PostFields.views.increment(5),
+        PostFields.author.city.set('Bago'),
+        PostFields.tags.push('y'),
+      ]);
+      expect(count, 1);
+      expect(post.views, 15);
+      expect(post.author!.city, 'Bago');
+      expect(post.tags, <String>['x', 'y']);
+      expect(post.title, 'not saved yet');
+      expect((await raw('posts', post.id!)).getString('title'), 'a');
+      await post.save();
+      expect(
+        (await raw('posts', post.id!)).getString('title'),
+        'not saved yet',
+      );
+      expect(
+        () => post.update(<Change<Post>>[], upsert: true),
+        throwsArgumentError,
+      );
+    });
+  });
+
+  test('a model with an id of the app is a new one', () async {
+    ObjectId id = ObjectId();
+    Post post = Post()..id = id;
+    await post.save();
+    expect(post.id, id);
+    expect((await Post().find(id))!.exists, isTrue);
+  });
+
+  test('delete() of a model', () async {
+    Post post = Post();
+    await post.save();
+    Post other = Post();
+    await other.save();
+    expect(await post.delete(), 1);
+    expect(post.exists, isFalse);
+    expect(await post.delete(), 0);
+    expect(await Post().find(post.id!), isNull);
+    expect(await Post().find(other.id!), isNotNull);
+    // and back
+    await post.save();
+    expect(await Post().find(post.id!), isNotNull);
+  });
+
+  test('insertMany()', () async {
+    List<Note> notes = <Note>[for (int i = 0; i < 2500; i++) Note()..rank = i];
+    await Note().insertMany(notes);
+    expect(notes.every((Note note) => note.exists && !note.isDirty()), isTrue);
+    expect(await Note().count(), 2500);
+    expect(notes.first.createdAt, isNotNull);
+    await Note().insertMany(<Note>[]);
+  });
+
+  test('hooks', () async {
+    Hooked model = Hooked()..name = ' a ';
+    await model.save();
+    model.name = 'b';
+    await model.save();
+    await model.delete();
+    expect(model.events, <String>[
+      ...<String>['saving', 'creating', 'created', 'saved'],
+      ...<String>['saving', 'updating', 'updated', 'saved'],
+      ...<String>['deleting', 'deleted'],
+    ]);
+    Hooked stopped = Hooked()..name = 'stop';
+    expect(await stopped.save(), isFalse);
+    expect(stopped.exists, isFalse);
+    await stopped.saveQuietly();
+    expect(stopped.exists, isTrue);
+    Hooked kept = Hooked()..name = 'keep';
+    await kept.save();
+    expect(await kept.delete(), 0);
+    expect(await Hooked().find(kept.id!), isNotNull);
+    expect((await Hooked().find(model.id!)), isNull);
+  });
+
+  test('a value of another type in the database is a clear error', () async {
+    ObjectId id = ObjectId();
+    await Mongo.database()
+        .collection('posts')
+        .insertOne(
+          BsonDocument()
+            ..setObjectId('_id', id)
+            ..setInt('title', 5),
+        );
+    await expectLater(
+      Post().find(id),
+      throwsA(
+        isA<MongoException>().having(
+          (MongoException e) => e.message,
+          'message',
+          contains('"title" is not a string'),
+        ),
+      ),
+    );
+    await Post().where(PostFields.id, id).update(<Change<Post>>[
+      PostFields.title.unset(),
+    ]);
+    await Mongo.database()
+        .collection('posts')
+        .updateOne(
+          BsonDocument()..setObjectId('_id', id),
+          Update.set('status', const BsonString('gone')),
+        );
+    await expectLater(
+      Post().find(id),
+      throwsA(
+        isA<MongoException>().having(
+          (MongoException e) => e.message,
+          'message',
+          contains('"status" is not a value of Status'),
+        ),
+      ),
+    );
+  });
+}
+
+const Author post0 = Author(name: 'Su');
+
+abstract final class Update {
+  static BsonDocument set(String name, BsonValue value) =>
+      BsonDocument()..setDocument(r'$set', BsonDocument()..set(name, value));
+}
