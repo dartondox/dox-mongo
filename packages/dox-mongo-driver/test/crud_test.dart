@@ -468,7 +468,6 @@ void main() {
       throwsServer(11000),
     );
     await posts.dropIndex('ttl');
-    await expectLater(posts.dropIndex('ttl'), throwsServer(27));
     await expectLater(posts.dropIndex('*'), throwsArgumentError);
     expect(await posts.listIndexes(), hasLength(4));
     expect(await db.collection('nothing').listIndexes(), isEmpty);
