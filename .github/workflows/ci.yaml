@@ -40,12 +40,24 @@ jobs:
         run: |
           dart format --output=none --set-exit-if-changed .
           dart analyze --fatal-infos .
+      # the generated files in git must be what the builder writes now
+      - name: Generated files
+        run: |
+          (cd packages/dox-mongo && dart run build_runner build)
+          (cd packages/test-app && dart run build_runner build)
+          git diff --exit-code
+      - name: Builder tests
+        working-directory: packages/dox-mongo-builder
+        run: dart test
       # the tests start and stop their own servers
       - name: Driver tests
         working-directory: packages/dox-mongo-driver
         run: dart test --concurrency=1
       - name: Model tests
         working-directory: packages/dox-mongo
+        run: dart test --concurrency=1
+      - name: App tests
+        working-directory: packages/test-app
         run: dart test --concurrency=1
 
   # Windows has its own DNS calls. There is no docker for Linux images here, so
