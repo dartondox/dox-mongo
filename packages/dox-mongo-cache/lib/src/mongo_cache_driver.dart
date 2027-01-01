@@ -77,6 +77,10 @@ class MongoCacheDriver extends CacheDriver {
   static const int _badValue = 2;
   static const int _typeMismatch = 14;
 
+  /// An index on the same field, or with the same name, has other options.
+  static const int _otherOptions = 85;
+  static const int _otherKeys = 86;
+
   /// The name of a `MongoConfig`.
   final String connection;
 
@@ -94,8 +98,6 @@ class MongoCacheDriver extends CacheDriver {
   MongoDatabase? _database;
   late MongoCollection<CacheEntry> _collection;
 
-  /// The command that makes the index. Null: not sent yet, or it failed.
-  Future<void>? _indexing;
   bool _hasIndex = false;
 
   /// The app can open the connection again, eg. in tests.
@@ -106,7 +108,6 @@ class MongoCacheDriver extends CacheDriver {
       _collection = database
           .collection(collection)
           .withCodec(const CacheEntryCodec());
-      _indexing = null;
       _hasIndex = false;
     }
     return _collection;
@@ -174,7 +175,9 @@ class MongoCacheDriver extends CacheDriver {
 
   Future<void> _replace(List<CacheEntry> entries) async {
     MongoCollection<CacheEntry> collection = _entries;
-    if (entries.first.expiresAt != null && !_hasIndex) await _makeIndex();
+    if (entries.first.expiresAt != null && !_hasIndex) {
+      await _makeIndex(collection);
+    }
     List<MongoWrite<CacheEntry>> writes = <MongoWrite<CacheEntry>>[
       for (CacheEntry entry in entries)
         ReplaceOne<CacheEntry>(_byKey(entry.key), entry, upsert: true),
@@ -184,13 +187,22 @@ class MongoCacheDriver extends CacheDriver {
         await collection.bulkWrite(writes, ordered: false);
         return;
       } on MongoWriteException catch (e) {
+        List<MongoWriteError> others = <MongoWriteError>[
+          for (MongoWriteError error in e.errors)
+            if (!error.isDuplicateKey) error,
+        ];
+        if (others.isNotEmpty || e.concernError != null) {
+          // without the duplicates: their text has the key
+          throw MongoWriteException(
+            errors: others,
+            concernError: e.concernError,
+            result: e.result,
+            labels: e.labels,
+          );
+        }
         // two upserts of a new key at the same time: the second one finds the
         // document now
-        if (run == _writeTries ||
-            e.concernError != null ||
-            !e.errors.every(_isDuplicateKey)) {
-          rethrow;
-        }
+        if (run == _writeTries) throw _busy;
         writes = <MongoWrite<CacheEntry>>[
           for (MongoWriteError error in e.errors) writes[error.index],
         ];
@@ -198,7 +210,11 @@ class MongoCacheDriver extends CacheDriver {
     }
   }
 
-  static bool _isDuplicateKey(MongoWriteError error) => error.isDuplicateKey;
+  /// The error of the server has the key, and that can be a secret, eg. the id
+  /// of a session.
+  static const MongoException _busy = MongoException(
+    'the cache write met a duplicate key $_writeTries times in a row',
+  );
 
   @override
   Future<bool> add(String key, Object? value, Duration? ttl) async {
@@ -209,7 +225,7 @@ class MongoCacheDriver extends CacheDriver {
   /// makes a new one. For a live key, the new one is a duplicate.
   Future<bool> _insertIfMissing(CacheEntry entry) async {
     MongoCollection<CacheEntry> entries = _entries;
-    if (entry.expiresAt != null && !_hasIndex) await _makeIndex();
+    if (entry.expiresAt != null && !_hasIndex) await _makeIndex(entries);
     try {
       await entries.replaceOne(
         _ifExpired(entry.key, _clock.nowMs()),
@@ -252,7 +268,8 @@ class MongoCacheDriver extends CacheDriver {
             'past the 64-bit limit',
           );
         }
-        if (!e.isDuplicateKey || run == _writeTries) rethrow;
+        if (!e.isDuplicateKey) rethrow;
+        if (run == _writeTries) throw _busy;
       }
       // The document is there, but it was not live: it is expired, or another
       // caller made it just now. Then the next run finds it.
@@ -277,7 +294,7 @@ class MongoCacheDriver extends CacheDriver {
   @override
   Future<bool> touch(String key, Duration? ttl) async {
     MongoCollection<CacheEntry> entries = _entries;
-    if (ttl != null && !_hasIndex) await _makeIndex();
+    if (ttl != null && !_hasIndex) await _makeIndex(entries);
     int? expiresAt = _expiresAt(ttl);
     BsonDocument change = expiresAt == null
         ? (BsonDocument()..setDocument(
@@ -358,12 +375,10 @@ class MongoCacheDriver extends CacheDriver {
 
   // ---- index ----
 
-  /// Makes the index that deletes expired documents, one time for each isolate.
-  /// The server does nothing when it is there already. An error goes to the
-  /// writes that wait, and the next write tries again.
-  Future<void> _makeIndex() => _indexing ??= _createIndex(_entries);
-
-  Future<void> _createIndex(MongoCollection<CacheEntry> entries) async {
+  /// Makes the index that deletes expired documents, before the first write with
+  /// a ttl. The server does nothing when it is there already. An error goes to
+  /// the caller, and the next write tries again.
+  Future<void> _makeIndex(MongoCollection<CacheEntry> entries) async {
     try {
       await entries.createIndexes(<MongoIndex>[
         MongoIndex(
@@ -373,11 +388,19 @@ class MongoCacheDriver extends CacheDriver {
           sparse: true,
         ),
       ]);
-      _hasIndex = true;
-    } on Object {
-      _indexing = null;
-      rethrow;
+    } on MongoServerException catch (e) {
+      if (e.code != _otherOptions && e.code != _otherKeys) rethrow;
+      // one that the app made is fine, when it deletes too
+      if (!(await entries.listIndexes()).any(_deletesExpired)) rethrow;
     }
+    _hasIndex = true;
+  }
+
+  static bool _deletesExpired(BsonDocument index) {
+    BsonDocument keys = index.getDocument('key');
+    return keys.length == 1 &&
+        keys.contains(CacheEntry.expiresAtField) &&
+        index.contains('expireAfterSeconds');
   }
 
   // ---- filters ----
@@ -415,7 +438,8 @@ class MongoCacheDriver extends CacheDriver {
     int room = maxDocumentBytes - _fieldBytes - fullKey.length * 3;
     if (text.length * 3 > room && sdk.utf8.encode(text).length > room) {
       throw ArgumentError(
-        'Cache value of "$key" is too big: '
+        // not the key: it can be a secret, eg. the id of a session
+        'The cache value is too big: '
         'a MongoDB document has at most 16 MB',
       );
     }

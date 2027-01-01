@@ -47,6 +47,26 @@ CacheConfig cache = CacheConfig(
 
 A migration is not necessary. The store makes the collection and its index.
 
+### If the connection string has a `readPreference`
+
+With a `readPreference`, a read can go to a server that does not have the last write. Then a new session can be missing, and items of a flushed tag can come back. Open a second connection without this option for the cache:
+
+```dart
+Mongo.open(mongoConfig);
+Mongo.open(
+  const MongoConfig(
+    name: 'cache',
+    url: 'mongodb://db1,db2,db3/blog?replicaSet=rs0',
+  ),
+);
+```
+
+Give its name to the store:
+
+```dart
+'mongo': <String, dynamic>{'driver': 'mongo', 'connection': 'cache'},
+```
+
 ## Use the cache
 
 ```dart

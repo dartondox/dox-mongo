@@ -139,30 +139,70 @@ void tests() {
       expect(await documents().listIndexes(), hasLength(2));
     });
 
+    test('an index of the app that deletes expired items is fine', () async {
+      BsonDocument keys = BsonDocument()..setInt('expires_at', 1);
+      for (String? name in <String?>[null, 'mine']) {
+        await documents().drop();
+        await documents().createIndexes(<MongoIndex>[
+          // not sparse with the usual name, or the same with another name:
+          // the server refuses ours for both
+          MongoIndex(
+            keys,
+            name: name,
+            sparse: name != null,
+            expireAfter: Duration(hours: 1),
+          ),
+        ]);
+        MongoCacheDriver fresh = MongoCacheDriver(clock: clock);
+        await fresh.put('a', 1, Duration(days: 1));
+        expect(await fresh.touch('a', Duration(days: 2)), isTrue);
+        expect(await documents().listIndexes(), hasLength(2));
+      }
+      await documents().drop();
+    });
+
+    test('the error of a duplicate key does not show the key', () async {
+      // with this index, a second item with the same value never works
+      await documents().createIndexes(<MongoIndex>[
+        MongoIndex(BsonDocument()..setInt('value', 1), unique: true),
+      ]);
+      addTearDown(documents().drop);
+      await driver.put('first', 1, null);
+      Matcher error = throwsA(
+        isA<MongoException>().having(
+          (MongoException e) => '$e',
+          'text',
+          allOf(contains('duplicate key'), isNot(contains('secret'))),
+        ),
+      );
+      await expectLater(driver.put('secret', 1, null), error);
+      await expectLater(driver.increment('secret', 1), error);
+    });
+
     test('a value over 16 MB is a clear error', () async {
       Matcher error = throwsA(
         isA<ArgumentError>().having(
           (ArgumentError e) => '${e.message}',
           'message',
-          allOf(contains('"big"'), contains('16 MB')),
+          allOf(contains('16 MB'), isNot(contains('secret'))),
         ),
       );
       String big = 'x' * (16 * 1024 * 1024);
-      await expectLater(driver.put('big', big, null), error);
-      await expectLater(driver.add('big', big, null), error);
+      await expectLater(driver.put('secret', big, null), error);
+      await expectLater(driver.add('secret', big, null), error);
       await expectLater(
-        driver.putMany(<String, Object?>{'big': big}, null),
+        driver.putMany(<String, Object?>{'secret': big}, null),
         error,
       );
       // 3 bytes for each character
-      await expectLater(driver.put('big', '高' * 5600000, null), error);
+      await expectLater(driver.put('secret', '高' * 5600000, null), error);
       expect(await count(), 0);
       // the biggest value: two quotes, the key and the room for the fields
-      int room = 16 * 1024 * 1024 - 64 - 3 * 'dox_cache:big'.length - 2;
-      await driver.put('big', 'x' * room, Duration(days: 1));
-      expect(await driver.get('big'), 'x' * room);
-      expect(await driver.add('big', 'x' * room, null), isFalse);
-      await expectLater(driver.put('big', 'x' * (room + 1), null), error);
+      int room = 16 * 1024 * 1024 - 64 - 3 * 'dox_cache:secret'.length - 2;
+      await driver.put('secret', 'x' * room, Duration(days: 1));
+      expect(await driver.get('secret'), 'x' * room);
+      expect(await driver.add('secret', 'x' * room, null), isFalse);
+      await expectLater(driver.put('secret', 'x' * (room + 1), null), error);
     });
 
     test('two callers write, add and count a new key at once', () async {
