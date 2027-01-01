@@ -174,6 +174,36 @@ void main() {
     await expectLater(cursor.toList(), throwsStateError);
   });
 
+  test('close while the next rows are on their way', () async {
+    MongoTestServer server = await MongoTestServer.start();
+    for (bool asList in <bool>[true, false]) {
+      // one connection: the last command waits for the one of the rows
+      MongoClient other = MongoClient.open(
+        server.url('maxPoolSize=1&appName=late$asList'),
+      );
+      await admin.runCommand(
+        Doc(
+          '{"configureFailPoint":"failCommand","mode":{"times":1},"data":'
+          '{"failCommands":["getMore"],"appName":"late$asList",'
+          '"blockConnection":true,"blockTimeMS":300}}',
+        ),
+      );
+      MongoCursor<BsonDocument> cursor = other
+          .database('cursors')
+          .collection('rows')
+          .find(all, batchSize: 2);
+      Future<Object?> work = expectLater(
+        asList ? cursor.toList() : cursor.drain<void>(),
+        throwsA(isA<MongoException>()),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(await open(), 1);
+      other.close();
+      await work;
+      await noneIsOpen();
+    }
+  });
+
   test('close ends an open cursor, here and on the server', () async {
     MongoTestServer server = await MongoTestServer.start();
     MongoClient other = MongoClient.open(server.url('appName=other'));

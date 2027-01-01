@@ -4,6 +4,7 @@ import 'package:dox_io/pool.dart' show Broken;
 import 'package:dox_mongo_driver/bson.dart';
 import 'package:dox_mongo_driver/src/engine/command.dart';
 import 'package:dox_mongo_driver/src/engine/driver.dart';
+import 'package:dox_mongo_driver/src/engine/op_msg.dart';
 import 'package:dox_mongo_driver/src/engine/write_command.dart';
 import 'package:dox_mongo_driver/src/exceptions.dart';
 import 'package:dox_mongo_driver/src/results.dart';
@@ -27,7 +28,8 @@ final class Batch<T> {
 
 /// A command whose answer is a [Batch]: `find`, `aggregate`, `getMore` and the
 /// lists.
-final class CursorCommand<T> extends FieldsCommand<Batch<T>> {
+final class CursorCommand<T> extends FieldsCommand<Batch<T>>
+    with ChecksConcern<Batch<T>> {
   CursorCommand(this._codec, super.concern, super.token);
 
   final BsonCodec<T> _codec;
@@ -71,7 +73,7 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>> {
 
   @override
   void take(int field, BsonReader reader) {
-    if (field != Reply.cursor) return;
+    if (field != Reply.cursor) return super.take(field, reader);
     List<T>? rows = _skips ? <T>[] : null;
     int? cursor;
     String? namespace;
@@ -103,14 +105,8 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>> {
   }
 }
 
-/// A command that changes something other than documents, eg. `drop`. It fails
-/// also when only the write concern was not reached.
-base class ChangeCommand<R> extends FieldsCommand<R?> {
-  ChangeCommand([MongoCancelToken? token]) : super(Concern.write, token);
-
-  @override
-  R? result;
-
+/// A command that fails also when only the write concern was not reached.
+base mixin ChecksConcern<R> on FieldsCommand<R> {
   MongoWriteConcernError? _concernError;
 
   @override
@@ -133,6 +129,14 @@ base class ChangeCommand<R> extends FieldsCommand<R?> {
   }
 }
 
+/// A command that changes something other than documents, eg. `drop`.
+base class ChangeCommand<R> extends FieldsCommand<R?> with ChecksConcern<R?> {
+  ChangeCommand([MongoCancelToken? token]) : super(Concern.write, token);
+
+  @override
+  R? result;
+}
+
 /// A codec for the rows of a command of the driver, which nobody writes.
 abstract base class RowReader<T> implements BsonCodec<T> {
   const RowReader();
@@ -147,6 +151,24 @@ final class ValueCommand<T> extends ChangeCommand<T> {
   ValueCommand(this._codec, super.token);
 
   final BsonCodec<T> _codec;
+
+  @override
+  void read(Uint8List b, ByteData d, int at, int end) {
+    try {
+      super.read(b, d, at, end);
+    } on MongoWriteException catch (e) {
+      // It is changed or gone, so the app can not read it again.
+      throw MongoWriteException(
+        errors: e.errors,
+        concernError: e.concernError,
+        result: e.result,
+        labels: e.labels,
+        document: const BsonDocumentCodec()
+            .read(OpMsg.open(b, d, at, end, id))
+            .getDocumentOrNull('value'),
+      );
+    }
+  }
 
   @override
   void take(int field, BsonReader reader) {

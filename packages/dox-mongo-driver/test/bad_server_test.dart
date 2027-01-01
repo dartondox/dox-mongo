@@ -39,10 +39,13 @@ Future<T> withServer<T>(
 }
 
 /// The rows, or the error, of one find. Any other error than a
-/// [MongoException] goes on.
+/// [MongoException] goes on, and a [BsonException] too: bad data of the server
+/// must come as an error of the answer.
 Future<String> find(MongoCollection<BsonDocument> rows) async {
   try {
     return '${await rows.find(BsonDocument()).toList()}';
+  } on BsonException {
+    rethrow;
   } on MongoException catch (e) {
     return '$e';
   }
@@ -282,6 +285,196 @@ void main() {
         );
       }
     });
+  });
+
+  group('writes in more than one command, where a later one fails', () {
+    /// A server that takes 2 writes in a command. [answer]: to the command
+    /// number 2.
+    Future<void> check(
+      Answer answer,
+      Future<void> Function(MongoCollection<BsonDocument> rows) body, {
+      Duration timeout = const Duration(seconds: 20),
+    }) {
+      int commands = 0;
+      return withServer(
+        (FakePeer peer, FakeCommand command) {
+          if (command.name == 'hello') {
+            String hello = FakeMongo.hello.replaceFirst('100000', '2');
+            return FakeMongo.reply(
+              command.id,
+              BsonDocument.fromExtendedJson('{$hello}'),
+            );
+          }
+          if (command.name == 'ping') return null;
+          return ++commands == 2
+              ? answer(peer, command)
+              : FakeMongo.reply(
+                  command.id,
+                  BsonDocument.fromExtendedJson(
+                    commands == 1
+                        ? '{"n":1,"writeErrors":'
+                              '[{"index":1,"code":11000,"errmsg":"dup"}],"ok":1}'
+                        : '{"n":2,"ok":1}',
+                  ),
+                );
+        },
+        (FakeMongo _, MongoCollection<BsonDocument> rows) async {
+          // the limits are known then
+          await rows.estimatedDocumentCount().then<void>(
+            (_) {},
+            onError: (Object _) {},
+          );
+          commands = 0;
+          await body(rows);
+        },
+        timeout: timeout,
+      );
+    }
+
+    List<BsonDocument> documents(int count) => <BsonDocument>[
+      for (int i = 0; i < count; i++) BsonDocument()..setInt('_id', i),
+    ];
+
+    Matcher ends<E>() => throwsA(
+      isA<MongoBulkException>()
+          .having((MongoBulkException e) => e.cause, 'cause', isA<E>())
+          .having(
+            (MongoBulkException e) => e.result.insertedIds,
+            'insertedIds',
+            <BsonValue>[BsonInt32(0)],
+          )
+          .having((MongoBulkException e) => e.errors.single.index, 'index', 1),
+    );
+
+    test('by the server, or with its connection', () async {
+      await check(
+        (FakePeer _, FakeCommand command) => FakeMongo.reply(
+          command.id,
+          BsonDocument.fromExtendedJson('{"ok":0,"errmsg":"no","code":5}'),
+        ),
+        (MongoCollection<BsonDocument> rows) => expectLater(
+          rows.insertMany(documents(5), ordered: false),
+          ends<MongoServerException>(),
+        ),
+      );
+      await check(
+        (FakePeer peer, FakeCommand _) {
+          peer.close();
+          return const <int>[];
+        },
+        (MongoCollection<BsonDocument> rows) => expectLater(
+          rows.insertMany(documents(5), ordered: false),
+          ends<MongoConnectionException>(),
+        ),
+      );
+    });
+
+    test('by a timeout or a cancel', () async {
+      await check(
+        (FakePeer _, FakeCommand _) => const <int>[],
+        (MongoCollection<BsonDocument> rows) => expectLater(
+          rows.insertMany(documents(5), ordered: false),
+          ends<MongoTimeoutException>(),
+        ),
+        timeout: const Duration(milliseconds: 300),
+      );
+      MongoCancelToken token = MongoCancelToken();
+      await check(
+        (FakePeer _, FakeCommand _) {
+          token.cancel();
+          return const <int>[];
+        },
+        (MongoCollection<BsonDocument> rows) => expectLater(
+          rows.insertMany(documents(5), ordered: false, cancelToken: token),
+          ends<MongoCancelledException>(),
+        ),
+      );
+    });
+
+    test('before it goes out', () async {
+      await check(
+        (FakePeer _, FakeCommand _) => null,
+        (MongoCollection<BsonDocument> rows) => expectLater(
+          rows.bulkWrite(<MongoWrite<BsonDocument>>[
+            for (BsonDocument document in documents(2))
+              InsertOne<BsonDocument>(document),
+            // not an update
+            UpdateOne<BsonDocument>(BsonDocument(), documents(1).single),
+          ], ordered: false),
+          ends<ArgumentError>(),
+        ),
+      );
+    });
+
+    test('the first one gives its own error', () async {
+      await check(
+        (FakePeer _, FakeCommand _) => null,
+        (MongoCollection<BsonDocument> rows) => expectLater(
+          rows.bulkWrite(<MongoWrite<BsonDocument>>[
+            UpdateOne<BsonDocument>(BsonDocument(), documents(1).single),
+          ]),
+          throwsArgumentError,
+        ),
+      );
+    });
+
+    test('the app can clear its list after the call', () async {
+      await check((FakePeer _, FakeCommand command) => null, (
+        MongoCollection<BsonDocument> rows,
+      ) async {
+        List<MongoWrite<BsonDocument>> writes = <MongoWrite<BsonDocument>>[
+          for (BsonDocument document in documents(6))
+            InsertOne<BsonDocument>(document),
+        ];
+        Future<MongoBulkResult> work = rows.bulkWrite(writes, ordered: false);
+        writes.clear();
+        // 1 of the first 2 is a duplicate
+        await expectLater(
+          work,
+          throwsA(
+            isA<MongoWriteException>().having(
+              (MongoWriteException e) => e.result.insertedCount,
+              'insertedCount',
+              5,
+            ),
+          ),
+        );
+      });
+    });
+  });
+
+  test('close gives the pool back when the next rows never come', () async {
+    FakeMongo server = FakeMongo(
+      (FakePeer _, FakeCommand command) => switch (command.name) {
+        'find' => FakeMongo.reply(
+          command.id,
+          FakeMongo.batch(<BsonDocument>[BsonDocument()], cursor: 5),
+        ),
+        'getMore' => const <int>[],
+        _ => null,
+      },
+    );
+    await server.start();
+    String url = 'mongodb://127.0.0.1:${server.port}/';
+    MongoClient client = MongoClient.open(
+      url,
+      requestTimeout: const Duration(seconds: 7),
+    );
+    Future<Object?> work = expectLater(
+      client.database('a').collection('b').find(BsonDocument()).toList(),
+      throwsA(isA<MongoTimeoutException>()),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    client.close();
+    await Future<void>.delayed(const Duration(milliseconds: 5200));
+    MongoClient next = MongoClient.open(
+      url,
+      requestTimeout: const Duration(seconds: 7),
+    );
+    expect(next.handle, isNot(client.handle));
+    next.close();
+    await work;
+    await server.stop();
   });
 
   group('the first answer', () {

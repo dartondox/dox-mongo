@@ -348,6 +348,90 @@ void main() {
       one.close();
     });
 
+    test('a write concern of an aggregate and of a findOneAnd...', () async {
+      MongoClient one = MongoClient.open(server.url('appName=concern2'));
+      MongoCollection<BsonDocument> rows = one
+          .database('engine')
+          .collection('concern2');
+      await rows.insertOne(Doc('{"_id":1,"a":"x"}'));
+      const String data =
+          '"writeConcernError":{"code":64,"errmsg":"waiting timed out"}';
+      Matcher isLate = isA<MongoWriteException>()
+          .having((MongoWriteException e) => e.code, 'code', 64)
+          .having((MongoWriteException e) => e.errors, 'errors', isEmpty);
+      for (String stage in <String>[r'{"$out":"c3"}', r'{"$merge":"c3"}']) {
+        await failNext('aggregate', 'concern2', data);
+        await expectLater(
+          rows.aggregate(<BsonWritable>[Doc(stage)]).toList(),
+          throwsA(isLate),
+        );
+        expect(
+          await one.database('engine').collection('c3').countDocuments(all),
+          1,
+        );
+      }
+      await failNext('findAndModify', 'concern2', data);
+      await expectLater(
+        rows.findOneAndDelete(all),
+        throwsA(
+          allOf(
+            isLate,
+            isA<MongoWriteException>().having(
+              (MongoWriteException e) => '${e.document}',
+              'document',
+              '{"_id":1,"a":"x"}',
+            ),
+          ),
+        ),
+      );
+      expect(await rows.countDocuments(all), 0);
+      await failNext('findAndModify', 'concern2', data);
+      await expectLater(
+        rows.findOneAndDelete(all),
+        throwsA(
+          allOf(
+            isLate,
+            isA<MongoWriteException>().having(
+              (MongoWriteException e) => e.document,
+              'document',
+              isNull,
+            ),
+          ),
+        ),
+      );
+      one.close();
+    });
+
+    test('w=0 is refused', () async {
+      Matcher isRefused = fails<MongoException>(contains('w=0'));
+      expect(() => MongoClient.open(server.url('w=0')), isRefused);
+      for (String w in <String>['0', r'{"$numberLong":"0"}', '0.0']) {
+        Doc options = Doc('{"writeConcern":{"w":$w}}');
+        await expectLater(
+          db.createCollection('w0', options: options),
+          isRefused,
+        );
+        await expectLater(
+          db.runCommand(Doc('{"drop":"w0","writeConcern":{"w":$w}}')),
+          isRefused,
+        );
+      }
+      await db.createCollection('w1', options: Doc('{"writeConcern":{"w":1}}'));
+    });
+
+    test('data that BSON can not have', () async {
+      BsonDocument bad = BsonDocument();
+      // a name with a zero byte
+      await expectLater(
+        () async => db
+            .collection('a')
+            .insertOne(bad..set('a\u0000b', const BsonNull())),
+        throwsA(isA<MongoException>()),
+      );
+      expect(() => ObjectId.parse('x'), throwsA(isA<MongoException>()));
+      expect(() => ObjectId.parse('x'), throwsFormatException);
+    });
+
     test('the labels of an error, and a connection that breaks', () async {
       MongoClient one = MongoClient.open(server.url('appName=labels'));
       MongoDatabase database = one.database('engine');

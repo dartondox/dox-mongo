@@ -17,12 +17,14 @@ final class Bulk<T> {
     required this._ordered,
     this._comment,
     this._token,
-  }) : _writes = writes,
+  }) : _writes = List<MongoWrite<T>>.of(writes, growable: false),
        _places = _ordered || writes.length == 1 ? null : _byKind(writes);
 
   final Runner _runner;
   final String _collection;
   final BsonCodec<T> _codec;
+
+  /// A copy: the app can change its list while this runs.
   final List<MongoWrite<T>> _writes;
   final bool _ordered;
   final String? _comment;
@@ -51,34 +53,49 @@ final class Bulk<T> {
   List<String> _labels = const <String>[];
 
   /// Throws a [MongoWriteException] when one of the writes failed. Another
-  /// error, eg. of the connection, ends it: then nobody knows what the last
-  /// command did.
+  /// error, eg. of the connection, ends it. When commands were done before, it
+  /// comes as the cause of a [MongoBulkException].
   Future<MongoBulkResult> run() async {
     if (_writes.isEmpty) {
       throw ArgumentError('There must be at least one write');
     }
     int at = 0;
     while (at < _writes.length) {
-      WriteCommand command = _next(at);
-      _addUp(await _runner.run(command), at);
+      WriteCommand command;
+      try {
+        command = _next(at);
+        _addUp(await _runner.run(command), at);
+      } on Object catch (e, stack) {
+        if (at == 0) rethrow;
+        Error.throwWithStackTrace(
+          MongoBulkException(
+            cause: e,
+            result: _result,
+            errors: _errors,
+            concernError: _concernError,
+          ),
+          stack,
+        );
+      }
       if (_ordered && _errors.isNotEmpty) break;
       at += command.count;
     }
-    MongoBulkResult result = MongoBulkResult(
-      insertedIds: _ids,
-      matchedCount: _matched,
-      modifiedCount: _modified,
-      deletedCount: _deleted,
-      upserts: _upserts,
-    );
-    if (_errors.isEmpty && _concernError == null) return result;
+    if (_errors.isEmpty && _concernError == null) return _result;
     throw MongoWriteException(
       errors: _errors,
       concernError: _concernError,
-      result: result,
+      result: _result,
       labels: _labels,
     );
   }
+
+  MongoBulkResult get _result => MongoBulkResult(
+    insertedIds: _ids,
+    matchedCount: _matched,
+    modifiedCount: _modified,
+    deletedCount: _deleted,
+    upserts: _upserts,
+  );
 
   /// The command with the writes from [at] on.
   WriteCommand _next(int at) {

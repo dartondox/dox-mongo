@@ -265,7 +265,11 @@ final class MongoCollection<T> {
   /// Adds [documents], in as few commands as the limits of the server allow.
   ///
   /// [ordered]: the first error ends it. Else the server tries all of them, and
-  /// the exception has all errors.
+  /// the exception has all errors. See `MongoBulkException` for a command that
+  /// failed after others.
+  ///
+  /// The list is copied. The objects in it are not: do not change them until
+  /// the future ends.
   Future<MongoInsertManyResult> insertMany(
     List<T> documents, {
     bool ordered = true,
@@ -412,7 +416,11 @@ final class MongoCollection<T> {
   ///
   /// [ordered]: one after the other, and the first error ends it. Else the
   /// order can change, and all of them are tried. They are not a transaction:
-  /// the writes before an error stay, see `MongoWriteException.result`.
+  /// the writes before an error stay, see `MongoWriteException.result` and
+  /// `MongoBulkException`.
+  ///
+  /// The list is copied. The objects in it are not: do not change them until
+  /// the future ends.
   Future<MongoBulkResult> bulkWrite(
     List<MongoWrite<T>> writes, {
     bool ordered = true,

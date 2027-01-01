@@ -31,7 +31,7 @@ Future<void> main() async {
 
 A password can contain the characters `@`, `:`, `/`, `?`, `#`, `%` or `&`. Percent-encode these characters in the connection string. For example, write `p%40ss` for the password `p@ss`. The function `Uri.encodeComponent` does this for you.
 
-The driver opens connections when it needs them. The option `maxPoolSize` is the limit for the process. Its default value is 100.
+The driver opens connections when it needs them. The option `maxPoolSize` is the limit for the process. Its default value is 100. The driver stops a connect after 15 seconds, also if `connectTimeoutMS` is longer.
 
 To use TLS, add `tls=true`. If your server has a private certificate authority, also add `tlsCAFile=/path/to/ca.pem`.
 
@@ -49,7 +49,9 @@ await posts.updateOne(filter, BsonDocument()..setDocument(r'$inc', views));
 await posts.deleteOne(filter);
 ```
 
-To send different writes in one call, use `bulkWrite`.
+To send different writes in one call, use `bulkWrite`. Do not change the documents until the call ends.
+
+The driver does not support the write concern `w=0`.
 
 ## Read
 
@@ -117,9 +119,13 @@ Each error of the driver is a `MongoException`. The subclasses show the cause:
 | --- | --- |
 | `MongoServerException` | The server refused the command. Read `code` and `codeName`. |
 | `MongoWriteException` | One or more writes failed. Read `errors` and `result`. |
+| `MongoBulkException` | A `bulkWrite` or an `insertMany` stopped after a part of the writes. Read `cause` and `result`. |
 | `MongoConnectionException` | The driver cannot connect, or the connection broke. |
 | `MongoTimeoutException` | The server did not answer in time. |
 | `MongoCancelledException` | Your app stopped the command. |
+| `BsonException` | The data is not valid BSON. |
+
+An incorrect argument gives an `ArgumentError`.
 
 ```dart
 try {
@@ -131,4 +137,4 @@ try {
 
 The default time limit for a command is 300 seconds. To change it, set `requestTimeout` in `MongoClient.open`.
 
-To stop a command, give it a `MongoCancelToken` and call `cancel()`. The server stops a read. It does not stop a write.
+To stop a command, give it a `MongoCancelToken` and call `cancel()`. The server stops a read. It does not stop a write. If you cancel the start of a `find`, its cursor can stay open until the server closes it.

@@ -1,7 +1,24 @@
 import 'package:dox_mongo_driver/bson.dart';
+import 'package:dox_mongo_driver/src/mongo_exception.dart';
 
 /// Fields that many commands have.
 abstract final class Fields {
+  static const String noAnswer =
+      'the write concern w=0 is not supported: use w=1 or more';
+
+  /// A write with `w: 0` has no errors and no counts, and the results here
+  /// would be wrong.
+  static void checkConcern(BsonDocument options) {
+    BsonValue? concern = options['writeConcern'];
+    BsonValue? nodes = concern is BsonDocument ? concern['w'] : null;
+    bool isZero = switch (nodes) {
+      BsonInt32(:int value) || BsonInt64(:int value) => value == 0,
+      BsonDouble(:double value) => value == 0,
+      _ => false,
+    };
+    if (isZero) throw const MongoException(noAnswer);
+  }
+
   static void document(BsonWriter out, String name, BsonWritable value) {
     out.startDocument(name);
     value.writeFields(out);

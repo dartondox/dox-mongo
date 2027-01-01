@@ -102,12 +102,12 @@ final class MongoConnection extends PoolConnection {
         );
       } on MongoServerException catch (e) {
         throw Broken(_handshake.refused(e));
-      } on MongoException catch (e) {
-        throw Broken(e);
       } on BsonException catch (e) {
         throw Broken(
           MongoException('the login failed: bad answer: ${e.message}'),
         );
+      } on MongoException catch (e) {
+        throw Broken(e);
       }
       if (message == null) {
         _setLimits(_handshake.limits);
@@ -167,11 +167,11 @@ final class MongoConnection extends PoolConnection {
         command.read(b, d, at, next);
       } on Broken {
         rethrow;
-      } on MongoException catch (e) {
-        error = e;
       } on BsonException catch (e, s) {
         error = mongo.driver.unreadable(e);
         stack = s;
+      } on MongoException catch (e) {
+        error = e;
       } on Object catch (e, s) {
         // of the codec of the app
         error = e;

@@ -57,6 +57,8 @@ final class MongoTestServer {
         '--rm',
         '--name=$name',
         '--publish=127.0.0.1::27017',
+        // in memory: fast, and nothing stays on the disk
+        '--tmpfs=/data/db',
         '--env=MONGO_INITDB_ROOT_USERNAME=$user',
         '--env=MONGO_INITDB_ROOT_PASSWORD=$password',
         'mongo:$version',

@@ -102,6 +102,9 @@ final class SpecTest {
       Json body = entity.values.single! as Json;
       if (body['collectionOptions'] != null ||
           body['databaseOptions'] != null) {
+        if (jsonEncode(body).contains('"writeConcern":{"w":0}')) {
+          return 'w=0 is not supported';
+        }
         return 'options of a collection';
       }
     }

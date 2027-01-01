@@ -72,7 +72,7 @@ final class MongoCursor<T> extends Stream<T> {
   static void closeAll(MongoServer server) {
     for (MongoCursor<Object?> cursor in _open.toList()) {
       if (!identical(cursor._server, server)) continue;
-      // one that waits for rows gets them
+      // one that waits for rows gets them, see [_fetch]
       if (cursor._running != null) continue;
       cursor
         .._isCut = true
@@ -110,6 +110,7 @@ final class MongoCursor<T> extends Stream<T> {
 
   /// The next rows. There are more when [_id] is not 0 after it.
   Future<List<T>> _fetch() async {
+    _server.enter();
     try {
       CursorCommand<T> command = _running = _next();
       Batch<T> batch = await _server.run(command);
@@ -129,6 +130,10 @@ final class MongoCursor<T> extends Stream<T> {
       }
       // the server can keep a cursor that is at its limit
       if (_limit != 0 && _count >= _limit) _kill();
+      if (_server.isClosed && _id != 0) {
+        _isCut = true;
+        _kill();
+      }
       _id == 0 ? _open.remove(this) : _open.add(this);
       return rows;
     } on Object {
@@ -136,6 +141,7 @@ final class MongoCursor<T> extends Stream<T> {
       rethrow;
     } finally {
       _running = null;
+      _server.exit();
     }
   }
 
@@ -152,7 +158,7 @@ final class MongoCursor<T> extends Stream<T> {
       ..startArray('cursors')
       ..writeValue(null, BsonInt64(id))
       ..end();
-    _server.run(command).ignore();
+    _server.runLast(command).ignore();
   }
 
   bool get _hasMore => _id != 0 || _isCut;

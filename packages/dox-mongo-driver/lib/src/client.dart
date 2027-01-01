@@ -2,6 +2,7 @@ import 'package:dox_io/libc.dart' as c;
 import 'package:dox_mongo_driver/src/cursor.dart';
 import 'package:dox_mongo_driver/src/database.dart';
 import 'package:dox_mongo_driver/src/engine/driver.dart';
+import 'package:dox_mongo_driver/src/engine/fields.dart';
 import 'package:dox_mongo_driver/src/engine/server.dart';
 import 'package:dox_mongo_driver/src/engine/settings.dart';
 import 'package:dox_mongo_driver/src/mongo_exception.dart';
@@ -38,6 +39,9 @@ final class MongoClient {
   /// `MongoTimeoutException`, and its connection closes. The next batch of a
   /// cursor is a command of its own.
   ///
+  /// The option `connectTimeoutMS` has no effect over 15 seconds: a connect
+  /// never takes longer.
+  ///
   /// Options of the connection string that the driver does not know give a
   /// warning on stderr. A string that is not valid throws a [MongoException].
   factory MongoClient.open(
@@ -59,6 +63,9 @@ final class MongoClient {
       throw const MongoException(
         'only "mongodb://" with one server is supported for now',
       );
+    }
+    if (settings.writeConcern.nodes == 0) {
+      throw const MongoException(Fields.noAnswer);
     }
     MongoPoolSettings pool = MongoPoolSettings(
       settings,
@@ -84,6 +91,9 @@ final class MongoClient {
   /// Gives back this open of the pool. Running commands finish, and a cursor
   /// with more rows ends with an error. The connections close when the last
   /// client with the same settings closes.
+  ///
+  /// A cursor that waits for its next rows closes on the server when they come,
+  /// if that takes less than 5 seconds.
   ///
   /// Call it in the isolate that opened the client. In another isolate it
   /// closes only the client there. A client of [MongoClient.fromHandle] in the

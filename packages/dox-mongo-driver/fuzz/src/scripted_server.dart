@@ -166,6 +166,9 @@ final class ScriptedServer {
         case collections:
           got.write((await db.listCollections()).length);
       }
+    } on BsonException {
+      // bad data of the server must come as an error of the answer
+      rethrow;
     } on MongoException catch (e) {
       // every other type of error is a failure of the target
       got.write('$e');
