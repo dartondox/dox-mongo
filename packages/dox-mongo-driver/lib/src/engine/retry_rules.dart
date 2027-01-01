@@ -34,9 +34,6 @@ final class RetryRules {
 
   bool get _isNetwork => _error is MongoConnectionException;
 
-  static bool _isInTransaction(Command<Object?> command) =>
-      command.retry != Retry.end && (command.session?.isInTransaction ?? false);
-
   // ---- labels ----
 
   static MongoException _withLabels(
@@ -52,7 +49,7 @@ final class RetryRules {
         result = result.withLabel(_overloaded).withLabel(_retryable);
       }
     }
-    if (_isInTransaction(command)) {
+    if (command.isInTransaction) {
       return hasNoAnswer(error) && error is! MongoCancelledException
           ? result.withLabel(MongoException.transient)
           : result;
@@ -71,9 +68,8 @@ final class RetryRules {
   /// The write concern itself is wrong, so the commit is done.
   static const Set<int> _badConcern = <int>{79, 100};
 
-  /// Nobody knows if the transaction is committed.
-  bool get _isUnknownCommit {
-    MongoException error = _error;
+  /// Nobody knows if the transaction is committed after [error].
+  static bool _isUnknownCommit(MongoException error) {
     if (hasNoAnswer(error) || error.hasLabel(_canWriteAgain)) return true;
     if (error is! MongoServerException) return false;
     return error.code == _maxTimeExpired ||
@@ -85,7 +81,7 @@ final class RetryRules {
   /// The error for the app.
   MongoException get labeled {
     MongoException result = failure;
-    return _command.isCommit && _isUnknownCommit
+    return _command.isCommit && _isUnknownCommit(result)
         ? result.withLabel(MongoException.unknownCommit)
         : result;
   }
@@ -122,7 +118,7 @@ final class RetryRules {
       return false;
     }
     if (isOverload && _error.hasLabel(_retryable)) return _isOn;
-    if (_isInTransaction(_command)) return false;
+    if (_command.isInTransaction) return false;
     return switch (_command.retry) {
       Retry.none => false,
       Retry.read =>

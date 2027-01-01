@@ -1,6 +1,7 @@
 import 'package:dox_mongo_driver/bson.dart';
 import 'package:dox_mongo_driver/src/engine/command.dart';
 import 'package:dox_mongo_driver/src/engine/runner.dart';
+import 'package:dox_mongo_driver/src/engine/session_state.dart';
 import 'package:dox_mongo_driver/src/engine/write_command.dart';
 import 'package:dox_mongo_driver/src/exceptions.dart';
 import 'package:dox_mongo_driver/src/results.dart';
@@ -59,10 +60,12 @@ final class Bulk<T> {
     if (_writes.isEmpty) {
       throw ArgumentError('There must be at least one write');
     }
+    int? transaction = _runner.enter();
     int at = 0;
     while (at < _writes.length) {
       WriteCommand command;
       try {
+        if (_runner.enter() != transaction) throw SessionState.isOver;
         command = _next(at);
         _addUp(await _runner.run(command), at);
       } on Object catch (e, stack) {

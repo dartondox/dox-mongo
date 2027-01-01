@@ -63,9 +63,18 @@ final class Cluster extends WatchListener {
   /// commands.
   final Set<(MongoHost, int, bool)> _told = <(MongoHost, int, bool)>{};
 
+  /// For the tests: gets all news. Only with asserts on.
+  static void Function(Cluster cluster, TopologyNews news)? onNews;
+
+  bool _show(TopologyNews news) {
+    onNews?.call(this, news);
+    return true;
+  }
+
   @override
   void news(Uint8List bytes) {
     TopologyNews news = TopologyNews.read(bytes);
+    assert(_show(news));
     _key = news.key;
     _lookupError = news.lookupError;
     // those of a lookup come later
@@ -107,7 +116,7 @@ final class Cluster extends WatchListener {
 
   void _know(Topology topology) {
     _topology = topology;
-    _sessionMinutes = topology.sessionMinutes;
+    _sessionMinutes = topology.sessionMinutes ?? _sessionMinutes;
     for (ServerState server in topology.servers) {
       _servers[server.host]?.state = server;
     }
@@ -136,6 +145,9 @@ final class Cluster extends WatchListener {
   void ended(Object? error) {
     if (isClosed) return;
     if (error == null) return close();
+    // the next watch has numbers of its own
+    _bad.clear();
+    _told.clear();
     Timer(_reopen, _openAgain);
   }
 
@@ -168,8 +180,7 @@ final class Cluster extends WatchListener {
   /// Null: there is none now. Throws when there can never be one.
   MongoServer? _pick(Command<Object?> command) {
     if (_topology == null) return null;
-    bool isRead =
-        command.concern.reads && !(command.session?.isInTransaction ?? false);
+    bool isRead = command.concern.reads && !command.isInTransaction;
     List<MongoServer> servers = isRead
         ? _readable ??= _near(_settings!.readPreference)
         : _writable ??= _near(null);
@@ -211,7 +222,10 @@ final class Cluster extends WatchListener {
       if (_isGone) throw _closed;
       if (command.isCancelled) throw mongo.driver.cancelled();
       SessionState? session = command.session;
-      if (session != null && session.isOfApp) session.check(this);
+      if (session != null && session.isOfApp) {
+        session.check(this);
+        if (command.retry != Retry.end) command.transaction = session.enter();
+      }
     } on MongoException catch (e) {
       command.end(e);
       return command.done.future;
@@ -219,6 +233,19 @@ final class Cluster extends WatchListener {
     command.enlist();
     _send(command);
     return command.done.future;
+  }
+
+  /// The longest wait for an answer that the app does not need.
+  static const Duration _shortLimit = Duration(seconds: 5);
+
+  /// Like [runLast], for a command that must not keep the app alive when the
+  /// server hangs.
+  Future<void> runShort(Command<Object?> command) {
+    Timer limit = Timer.periodic(_shortLimit, (_) {
+      // without a connection, it waits for the other commands of the app
+      if (command.conn != null) command.cancel();
+    });
+    return runLast(command).whenComplete(limit.cancel);
   }
 
   void _send(Command<Object?> command) {
@@ -419,23 +446,15 @@ final class Cluster extends WatchListener {
   // ---- sessions ----
 
   final SessionPool _sessions = SessionPool();
-  int? _sessionMinutes;
 
-  /// How long a session can be idle, until a server says it.
-  static const int _usualMinutes = 30;
-
-  bool get hasSessions => _sessionMinutes != null;
-
-  /// [server] can see that it has a write already.
-  bool retriesWrites(MongoServer server) =>
-      _settings!.retryWrites && server.isMember;
+  /// How long a session can be idle. The usual time, until a server says it.
+  int _sessionMinutes = 30;
 
   /// [now]: on the clock of `Engine.now`.
-  ServerSession takeSession(int now) =>
-      _sessions.take(now, _sessionMinutes ?? _usualMinutes);
+  ServerSession takeSession(int now) => _sessions.take(now, _sessionMinutes);
 
   void giveSession(ServerSession session) =>
-      _sessions.give(session, mongo.now, _sessionMinutes ?? _usualMinutes);
+      _sessions.give(session, mongo.now, _sessionMinutes);
 
   /// The most sessions in one command.
   static const int _maxEnded = 10000;
@@ -470,7 +489,7 @@ final class Cluster extends WatchListener {
           ]),
         );
       enter();
-      runLast(command).whenComplete(exit).ignore();
+      runShort(command).whenComplete(exit).ignore();
     }
   }
 

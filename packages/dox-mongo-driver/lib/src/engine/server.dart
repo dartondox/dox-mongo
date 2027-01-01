@@ -11,23 +11,13 @@ import 'package:dox_mongo_driver/src/url/mongo_host.dart';
 
 /// One server of a [Cluster] in this isolate, with its pool of connections.
 final class MongoServer {
-  MongoServer(this._cluster, this._settings, ServerState state) {
-    this.state = state;
-  }
+  MongoServer(this._cluster, this._settings, this.state);
 
   final Cluster _cluster;
   final MongoPoolSettings _settings;
 
   /// What is known of it now.
-  ServerState get state => _state;
-  late ServerState _state;
-  set state(ServerState state) {
-    _state = state;
-    if (state.kind != ServerKind.unknown) isMember = state.kind.isMember;
-  }
-
-  /// It is in a replica set, or was there when we last saw it.
-  bool isMember = false;
+  ServerState state;
 
   MongoHost get host => _settings.server;
 
@@ -38,20 +28,24 @@ final class MongoServer {
   // ponytail: the open of an isolate that ended with no close stays, so the
   // pool lives until the process ends. Its free connections close with
   // maxIdleTimeMS.
-  Pool? _pool;
-  int _handle = 0;
+  int? _handle;
   bool _isClosed = false;
 
-  /// Who uses each pool, for [loginFailed].
-  static final Expando<Set<MongoServer>> _users = Expando<Set<MongoServer>>();
+  /// Who uses each pool, by the key of its settings, for [loginFailed].
+  static final Map<String, Set<MongoServer>> _users =
+      <String, Set<MongoServer>>{};
 
-  Pool _open() {
-    Pool? pool = _pool;
-    if (pool != null) return pool;
-    _handle = mongo.open(_settings);
-    pool = _pool = mongo.find(_handle);
-    (_users[pool] ??= <MongoServer>{}).add(this);
-    return pool;
+  /// Null: there was no command yet. It can be another one after each call, see
+  /// [Engine.find].
+  Pool? get _pool => switch (_handle) {
+    int handle => mongo.find(handle),
+    null => null,
+  };
+
+  int _open() {
+    int handle = _handle = mongo.open(_settings);
+    (_users[_settings.key] ??= <MongoServer>{}).add(this);
+    return handle;
   }
 
   ServerLimits get limits {
@@ -67,7 +61,12 @@ final class MongoServer {
       if (_isClosed) {
         throw mongo.driver.error('the server $host left the replica set');
       }
-      mongo.query(command.pool = _open(), command, const <Object?>[], 0);
+      mongo.query(
+        command.pool = mongo.find(_handle ?? _open()),
+        command,
+        const <Object?>[],
+        0,
+      );
     } on Object catch (e, stack) {
       _cluster.failed(command, e, stack);
     }
@@ -88,10 +87,11 @@ final class MongoServer {
   /// The running commands end. The pool closes with its last user.
   void close() {
     _isClosed = true;
-    Pool? pool = _pool;
-    if (pool == null) return;
-    _users[pool]?.remove(this);
-    mongo.close(_handle, pool);
+    int? handle = _handle;
+    if (handle == null) return;
+    Set<MongoServer> users = _users[_settings.key]!..remove(this);
+    if (users.isEmpty) _users.remove(_settings.key);
+    mongo.close(handle, mongo.find(handle));
   }
 
   /// The errors that came from a login, see [loginFailed].
@@ -102,7 +102,8 @@ final class MongoServer {
   /// A login on a connection of [pool] failed. [generation]: of it.
   static void loginFailed(Pool pool, Object error, int generation) {
     _ofLogin[error] = true;
-    for (MongoServer server in _users[pool] ?? const <MongoServer>{}) {
+    for (MongoServer server
+        in _users[pool.settings?.key] ?? const <MongoServer>{}) {
       server._cluster.report(
         ServerError.network(server.host, '$error', generation),
       );

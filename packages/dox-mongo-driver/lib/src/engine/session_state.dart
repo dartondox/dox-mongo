@@ -70,6 +70,9 @@ final class SessionState {
 
   TransactionStep step = TransactionStep.none;
 
+  /// The `txnNumber` of the transaction that runs, or that ended last.
+  int _number = 0;
+
   /// Of the transaction that runs, or that ended last. Null: the defaults of
   /// the client.
   String? readConcernLevel;
@@ -103,7 +106,7 @@ final class SessionState {
     _writeConcern = writeConcern;
     _maxCommitTime = maxCommitTime;
     _commitsAgain = false;
-    server.number++;
+    _number = ++server.number;
     step = TransactionStep.starting;
   }
 
@@ -172,6 +175,7 @@ final class SessionState {
   Future<void> _end(String name, Duration? maxTime) {
     ChangeCommand<void> command = ChangeCommand<void>(null, Concern.none)
       ..session = this
+      ..transaction = _number
       ..retry = Retry.end
       ..isCommit = step == TransactionStep.committed
       ..start('admin', name, BsonInt32(1));
@@ -184,10 +188,27 @@ final class SessionState {
     return cluster.run(command);
   }
 
-  /// A command that is not of a transaction comes after the last one.
-  void leave() {
-    if (!isInTransaction) step = TransactionStep.none;
+  /// The number of the transaction for a command that the app calls now. Null:
+  /// there is none, and the command comes after the last one.
+  int? enter() {
+    if (isInTransaction) return _number;
+    step = TransactionStep.none;
+    return null;
   }
+
+  /// Throws when the transaction [number] is over. A command can wait for a
+  /// connection for that long, when the app does not wait for the command.
+  ///
+  /// [isEnd]: it is the commit or the abort itself.
+  void mustHave(int number, {required bool isEnd}) {
+    if (number != _number || !isEnd && !isInTransaction) {
+      throw isOver;
+    }
+  }
+
+  static const MongoException isOver = MongoException(
+    'the transaction ended before the command went out',
+  );
 
   // ---- a transaction that runs again ----
 

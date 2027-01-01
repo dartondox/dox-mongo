@@ -6,6 +6,9 @@ import 'package:dox_mongo_driver/src/engine/cluster.dart';
 import 'package:dox_mongo_driver/src/engine/command.dart';
 import 'package:dox_mongo_driver/src/engine/session_state.dart';
 import 'package:dox_mongo_driver/src/session.dart';
+import 'package:dox_mongo_driver/src/topology/server_state.dart';
+import 'package:dox_mongo_driver/src/topology/topology_watch.dart';
+import 'package:dox_mongo_driver/src/url/mongo_host.dart';
 import 'package:test/test.dart';
 
 import 'mongo_server.dart';
@@ -116,6 +119,10 @@ final class SpecTest {
     'failPoint': <String>{'client', 'failPoint'},
     'createEntities': <String>{'entities'},
     'wait': <String>{'ms'},
+    'waitForEvent': <String>{'client', 'event', 'count'},
+    'assertEventCount': <String>{'client', 'event', 'count'},
+    'runOnThread': <String>{'thread', 'operation'},
+    'waitForThread': <String>{'thread'},
     'assertSameLsidOnLastTwoCommands': <String>{'client'},
     'assertDifferentLsidOnLastTwoCommands': <String>{'client'},
     'assertSessionDirty': <String>{},
@@ -178,8 +185,11 @@ final class SpecTest {
           for (String option in options.keys) {
             if (option != 'causalConsistency') return 'sessions with $option';
           }
+        case 'thread':
+          break;
         case 'client':
           Json options = (body['uriOptions'] ?? <String, Object?>{}) as Json;
+          if ((options['minPoolSize'] ?? 0) != 0) return 'minPoolSize';
           if (options['w'] == 0) return 'w=0 is not supported';
           if (options['socketTimeoutMS'] != null) return 'socketTimeoutMS';
         default:
@@ -197,8 +207,13 @@ final class SpecTest {
       Json arguments = (operation['arguments'] ?? <String, Object?>{}) as Json;
       String? inner =
           _noEntity(_list(arguments['entities'])) ??
-          _noOperation(_list(arguments['callback']));
+          _noOperation(_list(arguments['callback'])) ??
+          _noOperation(<Json>[?arguments['operation'] as Json?]);
       if (inner != null) return inner;
+      if (arguments['event'] case Json event) {
+        String kind = event.keys.single;
+        if (!_Events.known.contains(kind)) return 'the event $kind';
+      }
       List<Json> all = <Json>[
         arguments,
         for (Json request in _list(arguments['requests']))
@@ -259,6 +274,13 @@ final class SpecTest {
   final Set<String> _failPoints = <String>{};
   final Map<String, MongoSession> _sessions = <String, MongoSession>{};
 
+  /// By the handle of the client.
+  final Map<int, _Events> _events = <int, _Events>{};
+  final Map<String, Future<void>> _threads = <String, Future<void>>{};
+
+  void _seeNews(Cluster cluster, TopologyNews news) =>
+      _events[cluster.handle]?.add(news);
+
   /// What each client sent, by its handle. The setup of a connection and the
   /// fail points are not in it.
   final Map<int, List<Json>> _sent = <int, List<Json>>{};
@@ -307,6 +329,7 @@ final class SpecTest {
       _url('appName=helper${onSet ? '&w=majority' : ''}'),
     );
     Command.onSend = _see;
+    Cluster.onNews = _seeNews;
     try {
       // a test before this one can have left a transaction open
       await _client.database('admin').runCommand(Doc('{"killAllSessions":[]}'));
@@ -340,6 +363,7 @@ final class SpecTest {
       }
     } finally {
       Command.onSend = null;
+      Cluster.onNews = null;
       for (MongoSession session in _sessions.values) {
         await session.end();
       }
@@ -379,11 +403,14 @@ final class SpecTest {
             _url(
               <String>[
                 for (MapEntry<String, Object?> option in options.entries)
-                  '${option.key}=${option.value}',
+                  '${option.key}=${Uri.encodeComponent('${option.value}')}',
               ].join('&'),
             ),
           );
           _sent[client.handle] = <Json>[];
+          _events[client.handle] = _Events();
+        case 'thread':
+          _threads[id] = Future<void>.value();
         case 'database':
           _databases[id] = _clients[body['client']]!.database(
             body['databaseName']! as String,
@@ -854,6 +881,20 @@ final class SpecTest {
         await _create(_list(a['entities']));
       case 'wait':
         await Future<void>.delayed(Duration(milliseconds: a['ms']! as int));
+      case 'waitForEvent':
+        _Events events = _events[_clients[a['client']]!.handle]!;
+        int count = a['count']! as int;
+        await until(() async => events.count(a['event']! as Json) >= count);
+      case 'assertEventCount':
+        _Events events = _events[_clients[a['client']]!.handle]!;
+        expect(events.count(a['event']! as Json), a['count']);
+      case 'runOnThread':
+        String thread = a['thread']! as String;
+        Future<void> before = _threads[thread]!;
+        _threads[thread] = before.then((_) => _check(a['operation']! as Json))
+          ..ignore();
+      case 'waitForThread':
+        await _threads[a['thread']];
       case 'assertSameLsidOnLastTwoCommands':
         expect(_lastSession(a, 1), _lastSession(a, 2));
       case 'assertDifferentLsidOnLastTwoCommands':
@@ -1067,5 +1108,46 @@ final class SpecTest {
         type == 'number' &&
             all.any(<Object>{'int', 'long', 'double', 'number'}.contains);
     if (!isFine) fail('$at is $got, not a $types');
+  }
+}
+
+/// What a client knew of its servers, one after the other.
+final class _Events {
+  static const Set<String> known = <String>{
+    'poolClearedEvent',
+    'serverDescriptionChangedEvent',
+  };
+
+  /// In the specs, a pool that is cleared already is not cleared again before
+  /// its server is known.
+  int _clears = 0;
+  int _lastClears = 0;
+  final List<String> _types = <String>[];
+  final Map<MongoHost, String> _last = <MongoHost, String>{};
+
+  void add(TopologyNews news) {
+    int changes = _types.length;
+    for (ServerState server in news.topology.servers) {
+      String type = switch (server.kind) {
+        ServerKind.unknown => 'Unknown',
+        ServerKind.standalone => 'Standalone',
+        ServerKind.primary => 'RSPrimary',
+        ServerKind.secondary => 'RSSecondary',
+        ServerKind other => other.name,
+      };
+      String now = '$type ${server.error}';
+      String before = _last[server.host] ?? 'Unknown null';
+      _last[server.host] = now;
+      if (now != before) _types.add(type);
+    }
+    if (news.clears > _lastClears && _types.length > changes) _clears++;
+    _lastClears = news.clears;
+  }
+
+  int count(Json event) {
+    if (event.containsKey('poolClearedEvent')) return _clears;
+    Json body = event['serverDescriptionChangedEvent']! as Json;
+    Object? type = (body['newDescription'] as Json?)?['type'];
+    return _types.where((String one) => type == null || one == type).length;
   }
 }

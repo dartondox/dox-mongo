@@ -5,6 +5,7 @@ import 'package:dox_io/pool.dart';
 import 'package:dox_mongo_driver/bson.dart';
 import 'package:dox_mongo_driver/src/engine/cluster.dart';
 import 'package:dox_mongo_driver/src/engine/driver.dart';
+import 'package:dox_mongo_driver/src/engine/handshake.dart';
 import 'package:dox_mongo_driver/src/engine/op_msg.dart';
 import 'package:dox_mongo_driver/src/engine/server.dart';
 import 'package:dox_mongo_driver/src/engine/server_session.dart';
@@ -255,6 +256,13 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
   /// The one of the app, or of a cursor. Null: it gets one for itself.
   SessionState? session;
 
+  /// The number of the transaction that the [session] was in when the app called
+  /// this. Null: it is in none, also when one starts before it goes out.
+  int? transaction;
+
+  /// A commit and an abort end one, and are not in it.
+  bool get isInTransaction => transaction != null && retry != Retry.end;
+
   /// False for a command that the server wants with no session.
   bool hasSession = true;
 
@@ -306,22 +314,36 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
 
   /// Writes what depends on the client, the server and the session: only now it
   /// is known which server gets the command.
-  void finish(MongoSettings settings) {
+  ///
+  /// [server]: what the connection knows of the server.
+  void finish(MongoSettings settings, ServerLimits server) {
     BsonWriter out = message;
     // those of the last attempt go
     _fields == 0 ? _fields = out.len : out.len = _fields;
     SessionState? session = this.session;
     bool isEnd = retry == Retry.end;
-    bool isInTransaction = session != null && session.isInTransaction;
-    if (!isEnd) session?.leave();
-    if (hasSession && cluster.hasSessions) {
+    bool isInTransaction = this.isInTransaction;
+    if (transaction case int number) session!.mustHave(number, isEnd: isEnd);
+    // A write that was called before the transaction started gets no number: a
+    // higher one than that of the transaction would end it.
+    bool takesNumber =
+        retry == Retry.write &&
+        !isInTransaction &&
+        settings.retryWrites &&
+        server.isMember &&
+        (_number != null || !(session?.isInTransaction ?? false));
+    if (_number != null && !(takesNumber && server.hasSessions)) {
+      // without the number it could be done two times
+      throw const MongoException('this server can not do the write again');
+    }
+    if (hasSession && server.hasSessions) {
       // the clock is right: the pool looked at it for this command
       ServerSession lease = _lease ??=
           session?.server ?? cluster.takeSession(mongo.now);
       out.bytes(lease.field);
       if (isInTransaction || isEnd) {
-        _inTransaction(out, session!, lease, settings);
-      } else if (retry == Retry.write && cluster.retriesWrites(server!)) {
+        _inTransaction(out, session!, settings, server);
+      } else if (takesNumber) {
         out.writeValue('txnNumber', BsonInt64(_number ??= ++lease.number));
       }
     } else if (session != null && session.isOfApp) {
@@ -336,23 +358,25 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
       session?.clusterTime,
     );
     if (time != null) out.bytes(time.field);
-    _readPreference(out, settings.readPreference, isInTransaction);
+    if (server.isMember) {
+      _readPreference(out, settings.readPreference, isInTransaction);
+    }
   }
 
   void _inTransaction(
     BsonWriter out,
     SessionState session,
-    ServerSession lease,
     MongoSettings settings,
+    ServerLimits server,
   ) {
     if (session.step == TransactionStep.starting) {
-      if (!server!.isMember) {
+      if (!server.isMember) {
         throw const MongoException('a transaction needs a replica set');
       }
       _isFirst = true;
       session.step = TransactionStep.running;
     }
-    out.writeValue('txnNumber', BsonInt64(lease.number));
+    out.writeValue('txnNumber', BsonInt64(transaction!));
     if (_isFirst) {
       out.writeBool('startTransaction', true);
       String? level = session.readConcernLevel ?? settings.readConcernLevel;
@@ -409,7 +433,6 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
     ReadPreference ofClient,
     bool isInTransaction,
   ) {
-    if (!server!.isMember) return;
     bool isPrimary =
         !concern.reads || isInTransaction || ofClient.mode == ReadMode.primary;
     // with directConnection the app wants this server, whatever it is

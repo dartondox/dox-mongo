@@ -26,6 +26,9 @@ final class Runner {
   void start(Command<Object?> command, String name, String collection) =>
       command.start(database, name, BsonString(collection));
 
+  /// See [SessionState.enter].
+  int? enter() => _session?.enter();
+
   Future<R> run<R>(Command<R> command) =>
       cluster.run(command..session = _session);
 

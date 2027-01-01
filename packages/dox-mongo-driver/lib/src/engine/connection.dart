@@ -27,6 +27,9 @@ final class MongoConnection extends PoolConnection {
   /// Only before it is ready.
   late final Handshake _handshake = Handshake(_settings.mongo);
 
+  /// The login is done.
+  bool _isOpen = false;
+
   ServerLimits _limits = ServerLimits.usual;
 
   /// The limits of the server of each pool, for the writes that are split
@@ -42,16 +45,23 @@ final class MongoConnection extends PoolConnection {
     _limits.document,
     _limits.message,
     _limits.writes,
+    _limits.hasSessions,
+    _limits.isMember,
   ];
 
   @override
-  void restore(List<Object?> state) => _setLimits(
-    ServerLimits(
-      document: state[0]! as int,
-      message: state[1]! as int,
-      writes: state[2]! as int,
-    ),
-  );
+  void restore(List<Object?> state) {
+    _isOpen = true;
+    _setLimits(
+      ServerLimits(
+        document: state[0]! as int,
+        message: state[1]! as int,
+        writes: state[2]! as int,
+        hasSessions: state[3]! as bool,
+        isMember: state[4]! as bool,
+      ),
+    );
+  }
 
   void _setLimits(ServerLimits limits) => _known[pool] = _limits = limits;
 
@@ -117,6 +127,7 @@ final class MongoConnection extends PoolConnection {
       }
       if (message == null) {
         _setLimits(_handshake.limits);
+        _isOpen = true;
         opened();
       } else {
         _send(message);
@@ -128,7 +139,8 @@ final class MongoConnection extends PoolConnection {
   /// connection knows that it was the login: see [MongoServer.loginFailed].
   @override
   bool clears(Object error) {
-    if (state == PoolConnection.greeting && _handshake.hasAnswer) {
+    // it is closed by now, so its state does not say where it was
+    if (!_isOpen && _handshake.hasAnswer) {
       MongoServer.loginFailed(pool, error, generation);
     }
     return false;
@@ -138,7 +150,7 @@ final class MongoConnection extends PoolConnection {
 
   @override
   void put(covariant Command<Object?> request, List<Object?> values) {
-    request.finish(_settings.mongo);
+    request.finish(_settings.mongo, _limits);
     if (request.length > _limits.message) {
       throw MongoException(
         'the command has ${request.length} bytes, and the server takes '

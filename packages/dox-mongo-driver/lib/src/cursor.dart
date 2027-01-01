@@ -163,10 +163,6 @@ final class MongoCursor<T> extends Stream<T> {
     }
   }
 
-  /// The longest wait for the answer to a `killCursors`: it must not keep the
-  /// app alive.
-  static const Duration _killLimit = Duration(seconds: 5);
-
   /// Closes the cursor on the server. Nobody waits for the answer: after an
   /// error the server closes it by itself, but later.
   void _kill() {
@@ -182,11 +178,7 @@ final class MongoCursor<T> extends Stream<T> {
       ..startArray('cursors')
       ..writeValue(null, BsonInt64(id))
       ..end();
-    Timer limit = Timer.periodic(_killLimit, (_) {
-      // without a connection, it waits for the other commands of the app
-      if (command.conn != null) command.cancel();
-    });
-    _cluster.runLast(command).whenComplete(limit.cancel).ignore();
+    _cluster.runShort(command).ignore();
   }
 
   /// No more rows come from the server.

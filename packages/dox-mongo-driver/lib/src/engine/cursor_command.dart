@@ -149,6 +149,12 @@ base class ChangeCommand<R> extends FieldsCommand<R?> with ChecksConcern<R?> {
 
   @override
   R? result;
+
+  @override
+  void reset() {
+    super.reset();
+    result = null;
+  }
 }
 
 /// A codec for the rows of a command of the driver, which nobody writes.
@@ -205,6 +211,12 @@ final class CountCommand extends FieldsCommand<int> {
   int? _count;
 
   @override
+  void reset() {
+    super.reset();
+    _count = null;
+  }
+
+  @override
   int get result => _count!;
 
   @override
@@ -226,6 +238,12 @@ final class DistinctCommand extends FieldsCommand<List<BsonValue>> {
   }
 
   List<BsonValue>? _values;
+
+  @override
+  void reset() {
+    super.reset();
+    _values = null;
+  }
 
   @override
   List<BsonValue> get result => _values!;

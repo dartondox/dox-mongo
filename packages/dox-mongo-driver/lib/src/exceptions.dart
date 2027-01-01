@@ -211,7 +211,7 @@ final class MongoTimeoutException extends MongoException {
 
   /// The last error of a transaction that was tried again until its time was
   /// over. Null for all others.
-  final Object? cause;
+  final MongoException? cause;
 
   @override
   MongoException relabeled(List<String> labels) =>

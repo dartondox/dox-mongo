@@ -316,6 +316,119 @@ void main() {
     });
   });
 
+  group('one broken connection', () {
+    /// A client for the primary alone: until the next answer of the monitor,
+    /// no server is known.
+    Future<MongoClient> direct(String name) async {
+      MongoClient client = MongoClient.open(
+        set.urlOf(
+          await set.primary(),
+          'appName=$name&maxPoolSize=2&retryReads=false',
+        ),
+      );
+      addTearDown(client.close);
+      return client;
+    }
+
+    Future<void> breakOne(MongoClient client, String name, String command) =>
+        client
+            .database('admin')
+            .runCommand(
+              Doc(
+                '{"configureFailPoint":"failCommand","mode":{"times":1},'
+                '"data":{"failCommands":["$command"],"closeConnection":true,'
+                '"appName":"$name"}}',
+              ),
+            );
+
+    test('all writes that wait keep their number', () async {
+      MongoClient client = await direct('numbers');
+      MongoCollection<BsonDocument> rows = await empty(client, 'numbers');
+      await breakOne(client, 'numbers', 'insert');
+      int all = 0;
+      int numbered = 0;
+      Command.onSend = (Cluster _, Uint8List message) {
+        String text = latin1.decode(message);
+        if (!text.contains('insert\x00')) return;
+        all++;
+        if (text.contains('txnNumber')) numbered++;
+      };
+      addTearDown(() => Command.onSend = null);
+      await Future.wait(<Future<void>>[
+        for (int i = 0; i < 20; i++) rows.insertOne(Doc('{"_id":$i}')),
+      ]);
+      expect(all, 21);
+      expect(numbered, all);
+      expect(await rows.countDocuments(Doc('{}')), 20);
+    });
+
+    test('an open cursor goes on', () async {
+      MongoClient client = await direct('cursor');
+      MongoCollection<BsonDocument> rows = await empty(client, 'cursor');
+      await rows.insertMany(<BsonDocument>[
+        for (int i = 0; i < 100; i++) Doc('{"_id":$i}'),
+      ]);
+      StreamIterator<BsonDocument> cursor = StreamIterator<BsonDocument>(
+        rows.find(Doc('{}'), batchSize: 10),
+      );
+      await cursor.moveNext();
+      await breakOne(client, 'cursor', 'ping');
+      await expectLater(
+        client.database('admin').runCommand(Doc('{"ping":1}')),
+        throwsA(isA<MongoConnectionException>()),
+      );
+      int count = 1;
+      while (await cursor.moveNext()) {
+        count++;
+      }
+      expect(count, 100);
+    });
+  });
+
+  group('a command that the app does not wait for', () {
+    test('never runs outside of its transaction', () async {
+      MongoClient client = open('maxPoolSize=1');
+      MongoCollection<BsonDocument> rows = await empty(client, 'late');
+      await rows.insertOne(Doc('{"_id":0}'));
+      late Future<void> late;
+      await expectLater(
+        client.transaction((MongoSession session) async {
+          await rows.insertOne(Doc('{"_id":1}'), session: session);
+          // the only connection is busy
+          rows.find(Doc(r'{"$where":"sleep(1000) || true"}')).toList().ignore();
+          late = expectLater(
+            rows.insertOne(Doc('{"_id":2}'), session: session),
+            throwsA(isA<MongoException>()),
+          );
+          throw StateError('the app gives up');
+        }),
+        throwsStateError,
+      );
+      await late;
+      expect(await rows.countDocuments(Doc('{}')), 1);
+    });
+
+    test('does not join the transaction after it', () async {
+      MongoClient client = open('maxPoolSize=1');
+      MongoCollection<BsonDocument> rows = await empty(client, 'early');
+      await rows.insertOne(Doc('{"_id":0}'));
+      MongoSession session = client.startSession();
+      rows.find(Doc(r'{"$where":"sleep(500) || true"}')).toList().ignore();
+      Future<void> before = rows.insertOne(Doc('{"_id":1}'), session: session);
+      session.startTransaction();
+      await rows.insertOne(Doc('{"_id":2}'), session: session);
+      await session.abortTransaction();
+      await before;
+      expect(
+        (await rows.find(Doc('{}'), sort: Doc('{"_id":1}')).toList()).map(
+          (BsonDocument row) => row.getInt('_id'),
+        ),
+        <int>[0, 1],
+      );
+      await session.end();
+    });
+  });
+
   test('a client goes on after the isolate that opened it ended', () async {
     ReceivePort port = ReceivePort();
     ReceivePort end = ReceivePort();

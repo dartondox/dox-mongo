@@ -10,12 +10,14 @@ import 'package:dox_mongo_driver/src/login/scram_login.dart';
 import 'package:dox_mongo_driver/src/mongo_exception.dart';
 import 'package:dox_mongo_driver/src/url/mongo_settings.dart';
 
-/// What one server takes, from its answer to `hello`.
+/// What one server takes, from its answer to `hello` on a connection.
 final class ServerLimits {
   const ServerLimits({
     required this.document,
     required this.message,
     required this.writes,
+    this.hasSessions = false,
+    this.isMember = false,
   });
 
   /// All servers have these today, so they count until the first answer.
@@ -33,6 +35,13 @@ final class ServerLimits {
 
   /// The most writes in one command.
   final int writes;
+
+  /// The server takes the id of a session. The connection knows it best: what
+  /// the monitor says can be from before or after.
+  final bool hasSessions;
+
+  /// It is in a replica set, or waits for one.
+  final bool isMember;
 }
 
 /// The first messages of a connection: `hello`, and the login.
@@ -154,6 +163,10 @@ final class Handshake {
       document: _limit(answer, 'maxBsonObjectSize'),
       message: _limit(answer, 'maxMessageSizeBytes'),
       writes: _limit(answer, 'maxWriteBatchSize'),
+      hasSessions: answer.getIntOrNull('logicalSessionTimeoutMinutes') != null,
+      isMember:
+          answer.getStringOrNull('setName') != null ||
+          (answer.getBoolOrNull('isreplicaset') ?? false),
     );
     if (_credential == null) return null;
     BsonDocument? first = answer.getDocumentOrNull('speculativeAuthenticate');

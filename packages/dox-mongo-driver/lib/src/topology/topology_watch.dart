@@ -39,7 +39,13 @@ final class WatchKey {
 
 /// What the watch tells the isolates.
 final class TopologyNews {
-  const TopologyNews(this.key, this.settings, this.topology, this.lookupError);
+  const TopologyNews(
+    this.key,
+    this.settings,
+    this.topology,
+    this.lookupError, {
+    this.clears = 0,
+  });
 
   /// The [WatchKey], for an isolate that only has the handle.
   final String key;
@@ -51,11 +57,15 @@ final class TopologyNews {
   /// Why DNS gave no servers. Null for none.
   final String? lookupError;
 
+  /// How often a pool was cleared until now. Only the tests look at it.
+  final int clears;
+
   Uint8List toBytes() {
     BsonWriter out = BsonWriter(4096)
       ..startDocument()
       ..writeString('key', key)
-      ..writeString('settings', settings.key);
+      ..writeString('settings', settings.key)
+      ..writeInt('clears', clears);
     if (lookupError != null) out.writeString('lookupError', lookupError!);
     topology.write(out);
     return (out..end()).toBytes();
@@ -68,6 +78,7 @@ final class TopologyNews {
       MongoSettings.fromKey(from.getString('settings')),
       Topology.read(from),
       from.getStringOrNull('lookupError'),
+      clears: from.getInt('clears'),
     );
   }
 }
@@ -130,8 +141,24 @@ final class TopologyWatch extends Watch implements MonitorOwner {
     _failed(ServerError.read(order));
   }
 
-  void _publish() =>
-      publish(TopologyNews(_key, _settings, _topology, _lookupError).toBytes());
+  int _clears = 0;
+
+  void _publish() => publish(
+    TopologyNews(
+      _key,
+      _settings,
+      _topology,
+      _lookupError,
+      clears: _clears,
+    ).toBytes(),
+  );
+
+  /// See [clear].
+  bool _clear(MongoHost host, [int? generation]) {
+    bool isNew = clear(_poolOf(host), generation);
+    if (isNew) _clears++;
+    return isNew;
+  }
 
   MongoPoolSettings _poolOf(MongoHost host) =>
       MongoPoolSettings(_settings, host, timeout: _from.timeout);
@@ -175,7 +202,7 @@ final class TopologyWatch extends Watch implements MonitorOwner {
   void checked(ServerState state) {
     if (_topology[state.host] == null) return;
     _change(_topology.update(_numbered(state)));
-    if (state.kind == ServerKind.unknown) clear(_poolOf(state.host));
+    if (state.kind == ServerKind.unknown) _clear(state.host);
     _publish();
   }
 
@@ -193,9 +220,7 @@ final class TopologyWatch extends Watch implements MonitorOwner {
     Topology? next = error.change(_topology);
     // The pool knows if the connection was an old one. Two errors of one reason
     // count once.
-    if (next != null &&
-        error.clears &&
-        !clear(_poolOf(error.host), error.generation)) {
+    if (next != null && error.clears && !_clear(error.host, error.generation)) {
       next = null;
     }
     if (next == null) {
