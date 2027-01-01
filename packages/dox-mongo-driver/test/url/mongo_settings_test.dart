@@ -231,7 +231,7 @@ void main() {
     expect(() => _read('mongodb+srv://a.b.com&tls=true'), throwsA(anything));
   });
 
-  test('tls= in the value of another option is an error', () {
+  test('an option in the value of another one is an error', () {
     for (String option in <String>[
       'appName=x,tls=true',
       'w=majority tls=true',
@@ -239,9 +239,15 @@ void main() {
       'authSource=admin/SSL=true',
       'replicaSet=rs0|tls=true',
       'foo=tls=true',
+      'w=majority,tlsCAFile=/ca.pem',
+      'replicaSet=rs0tlsCAFile=/ca.pem',
+      'appName=x tlsInsecure=false',
+      'replicaSet=rs0,tls =true',
+      'replicaSet=rs0,authSource=admin',
     ]) {
-      expect(_error('mongodb://h/?$option'), contains('"tls="'));
+      expect(_error('mongodb://h/?$option'), contains('"&" missing'));
     }
+    expect(_read('mongodb://u:p@h/?authMechanism=DEFAULT').user, 'u');
     expect(_read('mongodb://h/?appName=tls%3Dx').appName, 'tls=x');
     expect(_read('mongodb://u:p@h/?appName=@acct@&w=1').appName, '@acct@');
   });

@@ -246,7 +246,8 @@ final class MongoUrl {
 
   void _checkMechanism({required bool hasUser}) {
     String? value = _options.raw('authMechanism')?.toUpperCase();
-    if (value == null) return;
+    // some tools write DEFAULT, it is the same as no option
+    if (value == null || value == 'DEFAULT') return;
     if (value != 'SCRAM-SHA-256') {
       int at = _otherMechanisms.indexOf(value);
       String name = at < 0 ? 'this one' : _otherMechanisms[at];
