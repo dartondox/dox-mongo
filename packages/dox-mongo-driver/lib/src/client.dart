@@ -34,8 +34,8 @@ import 'package:dox_mongo_driver/src/url/mongo_settings.dart';
 final class MongoClient {
   /// The client with the [handle] of a client of this isolate or another one.
   ///
-  /// It works also after the isolate that opened it ended without a [close],
-  /// when this isolate had it before.
+  /// Keep the isolate alive that opened it. When that one ended, the handle can
+  /// not be used in a new isolate. The isolates that have it already go on.
   MongoClient.fromHandle(int handle)
     : _cluster = Cluster.join(handle),
       defaultDatabase = null;
@@ -97,7 +97,8 @@ final class MongoClient {
   final String? defaultDatabase;
 
   /// The number of this client, for all its servers. Send it to another
-  /// isolate, and use it there with [MongoClient.fromHandle].
+  /// isolate, and use it there with [MongoClient.fromHandle], while this
+  /// isolate lives and the client is open.
   int get handle => _cluster.handle;
 
   MongoDatabase database(String name) => MongoDatabase(_cluster, name);
@@ -162,6 +163,9 @@ final class MongoClient {
   ///
   /// A cursor that waits for its next rows closes on the server when they come,
   /// if that takes less than 5 seconds.
+  ///
+  /// Call it before the isolate ends: else the pools stay until the process
+  /// ends. Their free connections close after `maxIdleTimeMS`, when it is set.
   ///
   /// It is only for this client. The clients of [MongoClient.fromHandle] close
   /// too when all the ones of [MongoClient.open] are closed.

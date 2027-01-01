@@ -164,7 +164,7 @@ await typed.insertOne(Post('Hello'));
 
 ## Use the pool in other isolates
 
-Send the `handle` of the client to the other isolate. All isolates then share the connections. Do not close the client in the first isolate while other isolates use it.
+Send the `handle` of the client to the other isolate. All isolates then share the connections. Keep the first isolate alive, and do not close its client while other isolates use it. Close the client before its isolate ends. If you do not, its pools stay until the process ends.
 
 ```dart
 MongoClient client = MongoClient.fromHandle(handle);
