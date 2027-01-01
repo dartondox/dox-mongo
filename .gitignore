@@ -6,3 +6,4 @@ build/
 coverage/
 fuzz/artifacts/
 .worktrees/
+.specs/

@@ -34,6 +34,7 @@ jobs:
         with:
           sdk: stable
       - run: ci/use-siblings.sh
+      - run: ci/get-specs.sh
       - run: dart pub get
       - name: Dart checks
         run: |
