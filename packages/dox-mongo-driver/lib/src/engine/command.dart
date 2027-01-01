@@ -344,7 +344,7 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
     MongoSettings settings,
   ) {
     if (session.step == TransactionStep.starting) {
-      if (!cluster.topology!.isReplicaSet) {
+      if (!server!.isMember) {
         throw const MongoException('a transaction needs a replica set');
       }
       _isFirst = true;
