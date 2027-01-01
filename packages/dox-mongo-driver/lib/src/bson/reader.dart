@@ -603,3 +603,18 @@ final class BsonReader {
   static BsonException _cutOff() =>
       const BsonException('The BSON is cut off, or has a wrong length');
 }
+
+/// For the driver: a value as the bytes that it has, with no objects.
+abstract final class BsonRaw {
+  /// Goes over the document of this field. Gives where it starts in the bytes
+  /// of [reader]. Its length is checked, and nothing else.
+  static int skipDocument(BsonReader reader) {
+    if (reader._type != 0x03) throw reader._wrong('a document');
+    int at = reader._at;
+    reader.skip();
+    return at;
+  }
+
+  static Uint8List bytesOf(BsonReader reader) => reader._bytes;
+  static ByteData dataOf(BsonReader reader) => reader._data;
+}

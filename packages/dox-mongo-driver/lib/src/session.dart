@@ -28,7 +28,7 @@ final class MongoSession {
 
   /// The newest `$clusterTime` that it has seen. Null before the first answer
   /// of a replica set.
-  BsonDocument? get clusterTime => _state.clusterTime;
+  BsonDocument? get clusterTime => _state.clusterTime?.document;
 
   /// The time of its last command on the server. Null before the first answer
   /// of a replica set.
@@ -36,7 +36,8 @@ final class MongoSession {
 
   /// Takes over [time] of another session. With [advanceOperationTime], the
   /// commands here then see what the other session did.
-  void advanceClusterTime(BsonDocument time) => _state.sawCluster(time);
+  void advanceClusterTime(BsonDocument time) =>
+      _state.sawCluster(ClusterTime.of(time));
 
   /// See [advanceClusterTime]. An older [time] does nothing.
   void advanceOperationTime(BsonTimestamp time) => _state.sawOperation(time);

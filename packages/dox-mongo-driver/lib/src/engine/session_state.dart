@@ -1,6 +1,9 @@
+import 'dart:convert';
+import 'dart:developer' show Timeline;
 import 'dart:math';
+import 'dart:typed_data';
 
-import 'package:dox_mongo_driver/bson.dart';
+import 'package:dox_mongo_driver/src/bson/bson.dart';
 import 'package:dox_mongo_driver/src/engine/cluster.dart';
 import 'package:dox_mongo_driver/src/engine/command.dart';
 import 'package:dox_mongo_driver/src/engine/cursor_command.dart';
@@ -32,10 +35,10 @@ final class SessionState {
   ServerSession? _server;
 
   /// Taken at the first command, so a session that nobody uses costs nothing.
-  ServerSession get server => _server ??= cluster.takeSession();
+  ServerSession get server => _server ??= cluster.takeSession(Timeline.now);
 
   /// The newest times that its answers had.
-  BsonDocument? clusterTime;
+  ClusterTime? clusterTime;
   BsonTimestamp? operationTime;
 
   void end() {
@@ -53,7 +56,7 @@ final class SessionState {
     }
   }
 
-  void sawCluster(BsonDocument time) =>
+  void sawCluster(ClusterTime? time) =>
       clusterTime = ClusterTime.newer(clusterTime, time);
 
   void sawOperation(BsonTimestamp time) {
@@ -259,16 +262,84 @@ final class SessionState {
 
 /// The time of a replica set. Each answer has it, and each command gives the
 /// newest one on, so that all servers know it.
-abstract final class ClusterTime {
+///
+/// It stays as the bytes of the server: most answers have the time that is
+/// known already, and nobody reads the rest of it.
+final class ClusterTime {
+  ClusterTime._(this.field, this._time);
+
+  /// A field of a command: the type, the name and the document.
+  final Uint8List field;
+
+  /// The seconds are the high half, so a later time is a bigger number.
+  final int _time;
+
+  static final Uint8List _name = ascii.encode('\x03\$clusterTime\x00');
+
+  /// The start of the document after its length: the time is its first field.
+  static final Uint8List _first = ascii.encode('\x11clusterTime\x00');
+
+  /// The length, [_first] and the time.
+  static const int _least = 4 + 13 + 8;
+
+  factory ClusterTime._of(Uint8List b, ByteData d, int at, int time) {
+    int length = d.getInt32(at, Endian.little);
+    int start = _name.length;
+    Uint8List field = Uint8List(start + length)
+      ..setRange(0, start, _name)
+      ..setRange(start, start + length, b, at);
+    return ClusterTime._(field, time);
+  }
+
+  /// Null when [document] has no time.
+  static ClusterTime? of(BsonDocument document) {
+    BsonValue? time = document['clusterTime'];
+    if (time is! BsonTimestamp) return null;
+    Uint8List bytes = document.toBytes();
+    return ClusterTime._of(
+      bytes,
+      ByteData.sublistView(bytes),
+      0,
+      time.seconds << 32 | time.increment,
+    );
+  }
+
+  /// Reads the one of an answer. Gives [known] when that one is not older.
+  static ClusterTime? read(BsonReader reader, ClusterTime? known) {
+    int at = BsonRaw.skipDocument(reader);
+    Uint8List b = BsonRaw.bytesOf(reader);
+    ByteData d = BsonRaw.dataOf(reader);
+    Uint8List first = _first;
+    bool isUsual = d.getInt32(at, Endian.little) > _least;
+    for (int i = 0; isUsual && i < first.length; i++) {
+      isUsual = b[at + 4 + i] == first[i];
+    }
+    if (!isUsual) {
+      ClusterTime? time = of(
+        BsonDocument.fromBytes(
+          Uint8List.sublistView(b, at, at + d.getInt32(at, Endian.little)),
+        ),
+      );
+      return newer(known, time);
+    }
+    int time = d.getInt64(at + 4 + first.length, Endian.little);
+    return known == null || _isAfter(time, known._time)
+        ? ClusterTime._of(b, d, at, time)
+        : known;
+  }
+
+  /// Without a sign: the seconds need all 32 bits after 2038.
+  @pragma('vm:prefer-inline')
+  static bool _isAfter(int a, int b) =>
+      a ^ -0x8000000000000000 > b ^ -0x8000000000000000;
+
+  BsonDocument get document =>
+      BsonDocument.fromBytes(Uint8List.sublistView(field, _name.length));
+
   static int compare(BsonTimestamp a, BsonTimestamp b) => a.seconds == b.seconds
       ? a.increment - b.increment
       : a.seconds - b.seconds;
 
-  /// The one of [a] and [b] with the later time. One with no time is ignored.
-  static BsonDocument? newer(BsonDocument? a, BsonDocument? b) {
-    BsonValue? timeB = b?['clusterTime'];
-    if (timeB is! BsonTimestamp) return a;
-    BsonValue? timeA = a?['clusterTime'];
-    return timeA is! BsonTimestamp || compare(timeB, timeA) > 0 ? b : a;
-  }
+  static ClusterTime? newer(ClusterTime? a, ClusterTime? b) =>
+      b != null && (a == null || _isAfter(b._time, a._time)) ? b : a;
 }

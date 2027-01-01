@@ -1,10 +1,24 @@
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:dox_mongo_driver/bson.dart';
+
 /// A session on the servers: the number that commands of one app have in
 /// common. Without it, no retry of a write and no transaction is possible.
 final class ServerSession {
   ServerSession() : id = _newId();
+
+  /// The field `lsid` of each command: a document with the [id].
+  late final Uint8List field = _fieldOf(id);
+
+  static Uint8List _fieldOf(Uint8List id) {
+    BsonWriter out = BsonWriter(64)
+      ..startDocument()
+      ..startDocument('lsid')
+      ..writeBinary('id', id, subtype: 4)
+      ..end();
+    return out.out.sublist(4, out.len);
+  }
 
   static final Random _random = Random.secure();
 
@@ -29,15 +43,14 @@ final class ServerSession {
   /// command gets this session.
   bool isDirty = false;
 
-  final Stopwatch _idle = Stopwatch();
-
-  void used() => _idle
-    ..reset()
-    ..start();
+  /// The time of its last answer, on the clock of `Engine.now`. Null: the
+  /// servers do not know it.
+  int? usedAt;
 
   /// It ends on the server in less than a minute. [minutes]: how long a
   /// session can be idle there.
-  bool isOld(int minutes) => _idle.elapsed.inMinutes >= minutes - 1;
+  bool isOld(int now, int minutes) =>
+      now - (usedAt ?? now) >= (minutes - 1) * Duration.microsecondsPerMinute;
 }
 
 /// The sessions that no command uses now. The last one that came back goes out
@@ -46,21 +59,21 @@ final class SessionPool {
   final List<ServerSession> _free = <ServerSession>[];
 
   /// [minutes]: how long a session can be idle.
-  ServerSession take(int minutes) {
+  ServerSession take(int now, int minutes) {
     while (_free.isNotEmpty) {
       ServerSession session = _free.removeLast();
-      if (!session.isOld(minutes)) return session;
+      if (!session.isOld(now, minutes)) return session;
     }
     return ServerSession();
   }
 
-  void give(ServerSession session, int minutes) {
+  void give(ServerSession session, int now, int minutes) {
     int old = 0;
-    while (old < _free.length && _free[old].isOld(minutes)) {
+    while (old < _free.length && _free[old].isOld(now, minutes)) {
       old++;
     }
-    _free.removeRange(0, old);
-    if (!session.isDirty && !session.isOld(minutes)) _free.add(session);
+    if (old > 0) _free.removeRange(0, old);
+    if (!session.isDirty && !session.isOld(now, minutes)) _free.add(session);
   }
 
   /// All of them, when the client closes.

@@ -114,10 +114,6 @@ base mixin class Reply {
 
   List<String> labels = const <String>[];
 
-  /// The times of a replica set. Null when the answer had none.
-  BsonDocument? clusterTime;
-  BsonTimestamp? operationTime;
-
   /// Of an error that says something about the server.
   TopologyVersion? topologyVersion;
 
@@ -167,9 +163,9 @@ base mixin class Reply {
           }
           reader.end();
         case _clusterTime:
-          clusterTime = reader.readDocument();
+          takeClusterTime(reader);
         case _operationTime:
-          operationTime = reader.readTimestamp();
+          takeOperationTime(reader);
         case _topologyVersion:
           topologyVersion = TopologyVersion.of(reader.readDocument());
         case _baseBackoff:
@@ -179,6 +175,10 @@ base mixin class Reply {
       }
     }
   }
+
+  /// The times of a replica set. Like [take].
+  void takeClusterTime(BsonReader reader) {}
+  void takeOperationTime(BsonReader reader) {}
 
   /// Reads the value of [field] when the command wants it, else it does
   /// nothing.
@@ -301,25 +301,24 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
 
   // ---- its last fields ----
 
-  /// Of the command that goes out now.
-  static final BsonWriter _tail = BsonWriter(1024);
+  /// Where these fields start in the [message]. 0: it did not go out yet.
+  int _fields = 0;
 
   /// Writes what depends on the client, the server and the session: only now it
-  /// is known which server gets the command. [giveTo] adds it to the message.
+  /// is known which server gets the command.
   void finish(MongoSettings settings) {
-    BsonWriter out = _tail
-      ..clear()
-      ..startDocument();
+    BsonWriter out = message;
+    // those of the last attempt go
+    _fields == 0 ? _fields = out.len : out.len = _fields;
     SessionState? session = this.session;
     bool isEnd = retry == Retry.end;
     bool isInTransaction = session != null && session.isInTransaction;
     if (!isEnd) session?.leave();
     if (hasSession && cluster.hasSessions) {
-      ServerSession lease = _lease ??= session?.server ?? cluster.takeSession();
-      out
-        ..startDocument('lsid')
-        ..writeBinary('id', lease.id, subtype: 4)
-        ..end();
+      // the clock is right: the pool looked at it for this command
+      ServerSession lease = _lease ??=
+          session?.server ?? cluster.takeSession(mongo.now);
+      out.bytes(lease.field);
       if (isInTransaction || isEnd) {
         _inTransaction(out, session!, lease, settings);
       } else if (retry == Retry.write && cluster.retriesWrites(server!)) {
@@ -332,13 +331,12 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
       _readConcern(out, settings.readConcernLevel, session);
       if (concern.writes) _writeConcern(out, settings.writeConcern);
     }
-    BsonDocument? time = ClusterTime.newer(
+    ClusterTime? time = ClusterTime.newer(
       cluster.clusterTime,
       session?.clusterTime,
     );
-    if (time != null) out.writeDocument(r'$clusterTime', time);
+    if (time != null) out.bytes(time.field);
     _readPreference(out, settings.readPreference, isInTransaction);
-    out.end();
   }
 
   void _inTransaction(
@@ -443,16 +441,19 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
   }
 
   /// The length of the whole message, after [finish].
-  int get length => message.len + _tail.len - 4;
+  int get length => message.len + 1;
 
   /// Puts the message into the buffer of its connection [to]. It is a copy: the
   /// command can go out again.
   void giveTo(PoolConnection to) {
     int start = to.len;
     to
-      ..bytes(Uint8List.sublistView(message.out, 0, message.len))
-      // the fields, with no length before them
-      ..bytes(Uint8List.sublistView(_tail.out, 4, _tail.len));
+      ..ensure(length)
+      ..out.setRange(start, start + message.len, message.out)
+      ..len += length;
+    // The end of the document. In the message it stays open, for the fields of
+    // another attempt.
+    to.out[to.len - 1] = 0;
     int body = start + _body;
     to.outData.setInt32(body, to.len - body, Endian.little);
     id = OpMsg.finish(to, start: start);
@@ -469,6 +470,25 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
   }
 
   // ---- the answer ----
+
+  /// The newest time that is known after the answer. Null: nobody told one.
+  ClusterTime? clusterTime;
+
+  /// Null when the answer had none, and when no session of the app wants it.
+  BsonTimestamp? operationTime;
+
+  bool get _isOfApp => session?.isOfApp ?? false;
+
+  @override
+  void takeClusterTime(BsonReader reader) => clusterTime = ClusterTime.read(
+    reader,
+    _isOfApp ? session!.clusterTime : cluster.clusterTime,
+  );
+
+  @override
+  void takeOperationTime(BsonReader reader) {
+    if (_isOfApp) operationTime = reader.readTimestamp();
+  }
 
   /// Reads the answer in `b[at..end]`. It keeps no view of these bytes.
   void read(Uint8List b, ByteData d, int at, int end);

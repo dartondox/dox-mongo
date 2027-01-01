@@ -249,18 +249,17 @@ final class Cluster extends WatchListener {
   }
 
   /// The newest time of the replica set that a command saw.
-  BsonDocument? clusterTime;
+  ClusterTime? clusterTime;
 
   void _learn(Command<Object?> command) {
-    BsonDocument? time = command.clusterTime;
+    clusterTime = ClusterTime.newer(clusterTime, command.clusterTime);
     SessionState? session = command.session;
-    if (time != null) {
-      clusterTime = ClusterTime.newer(clusterTime, time);
-      session?.sawCluster(time);
+    if (session != null && session.isOfApp) {
+      session.sawCluster(command.clusterTime);
+      BsonTimestamp? operation = command.operationTime;
+      if (operation != null) session.sawOperation(operation);
     }
-    BsonTimestamp? operation = command.operationTime;
-    if (operation != null) session?.sawOperation(operation);
-    command.serverSession?.used();
+    command.serverSession?.usedAt = mongo.now;
   }
 
   /// A primary that steps down refuses commands some milliseconds before it has
@@ -431,11 +430,12 @@ final class Cluster extends WatchListener {
   bool retriesWrites(MongoServer server) =>
       _settings!.retryWrites && server.isMember;
 
-  ServerSession takeSession() =>
-      _sessions.take(_sessionMinutes ?? _usualMinutes);
+  /// [now]: on the clock of `Engine.now`.
+  ServerSession takeSession(int now) =>
+      _sessions.take(now, _sessionMinutes ?? _usualMinutes);
 
   void giveSession(ServerSession session) =>
-      _sessions.give(session, _sessionMinutes ?? _usualMinutes);
+      _sessions.give(session, mongo.now, _sessionMinutes ?? _usualMinutes);
 
   /// The most sessions in one command.
   static const int _maxEnded = 10000;
