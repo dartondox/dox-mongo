@@ -219,6 +219,14 @@ final class _Clause extends _Condition {
         : _choices.last.add(condition);
   }
 
+  _Clause copy() {
+    _Clause copy = _Clause();
+    for (List<_Condition> choice in _choices) {
+      copy._choices.add(choice.toList());
+    }
+    return copy;
+  }
+
   @override
   void write(BsonWriter writer) {
     if (_choices.length < 2) {
