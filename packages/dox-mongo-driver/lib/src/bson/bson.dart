@@ -9,7 +9,9 @@ import 'dart:typed_data';
 import 'package:dox_convert/dox_convert.dart';
 import 'package:dox_convert/utf8_into.dart';
 import 'package:dox_io/pool.dart' show OutBuffer;
+import 'package:dox_mongo_driver/src/mongo_exception.dart';
 
+part 'codec.dart';
 part 'decimal128.dart';
 part 'document.dart';
 part 'extended_json.dart';
@@ -27,8 +29,9 @@ const int _maxDepth = 250;
 /// Data that is not valid BSON, or a value that BSON can not have.
 ///
 /// It is a [FormatException], so code that reads text with `ObjectId.parse`
-/// needs to know only that one.
-class BsonException extends FormatException {
+/// needs to know only that one. It is also a [MongoException], as all errors of
+/// the driver.
+class BsonException extends FormatException implements MongoException {
   const BsonException(super.message);
 
   @override

@@ -157,10 +157,7 @@ final class BsonWriter extends OutBuffer {
   /// Also for a whole document, with no name.
   void writeDocument(String? name, BsonDocument value) {
     startDocument(name);
-    List<String> names = value._names;
-    for (int i = 0; i < names.length; i++) {
-      writeValue(names[i], value._values[i]);
-    }
+    value.writeFields(this);
     end();
   }
 

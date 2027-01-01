@@ -6,16 +6,20 @@ name: Fuzz
 # - bson (package covfuzz): the BSON reader. First 2 million random changes of
 #   the seeds, then 60 s where an input that reaches new code is kept and
 #   changed again (coverage from the Dart VM service).
-# A run fails when an error is not a BsonException, or when a document that
-# was read and written has other bytes the next time. The log shows the input
-# that fails and the random seed. The failed inputs of the second part are
-# uploaded.
+# - replies and login: 60 s of random changes, sent by a server on a loopback
+#   port of the job to a connection of the driver.
+# A bson run fails when an error is not a BsonException, or when a document
+# that was read and written has other bytes the next time. The others fail when
+# a command does not end in 5 s, ends with an error that is not a
+# MongoException, or has another result when the bytes come in pieces. The log
+# shows the input that fails and the random seed. The failed inputs are
+# uploaded, but not those of the first part of bson.
 
 # Not on main: the pull request ran it already. You can also start it by hand.
 on:
   pull_request:
     paths:
-      - 'packages/dox-mongo-driver/lib/src/bson/**'
+      - 'packages/dox-mongo-driver/lib/**'
       - 'packages/dox-mongo-driver/fuzz/**'
       - '.github/workflows/fuzz.yml'
   workflow_dispatch:
@@ -35,7 +39,7 @@ jobs:
       # every target runs, also after one fails
       fail-fast: false
       matrix:
-        target: [bson]
+        target: [bson, replies, login]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,7 +52,7 @@ jobs:
       # a new target must be in the list above
       - name: Check that the list has all targets
         working-directory: packages/dox-mongo-driver
-        run: test "$(echo fuzz/*.dart)" = "fuzz/bson.dart"
+        run: test "$(echo fuzz/*.dart)" = "fuzz/bson.dart fuzz/login.dart fuzz/replies.dart"
       - name: Fuzz ${{ matrix.target }}
         working-directory: packages/dox-mongo-driver
         env:
@@ -59,6 +63,6 @@ jobs:
         with:
           name: fuzz-${{ matrix.target }}
           path: packages/dox-mongo-driver/fuzz/artifacts
-          # a failure in the first part writes no files. Its input is in the
+          # a failure in the first part of bson writes no files. Its input is in the
           # log.
           if-no-files-found: ignore

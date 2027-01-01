@@ -17,7 +17,7 @@ part of 'bson.dart';
 ///
 /// `==` is true only for the same object. To compare the content, compare
 /// [toBytes].
-final class BsonDocument extends BsonValue {
+final class BsonDocument extends BsonValue implements BsonWritable {
   /// With the [fields], eg. `<(String, BsonValue)>[('a', BsonInt32(1))]`.
   BsonDocument([List<(String, BsonValue)> fields = const <Never>[]])
     : super._() {
@@ -182,6 +182,13 @@ final class BsonDocument extends BsonValue {
 
   /// The BSON bytes.
   Uint8List toBytes() => (BsonWriter(256)..writeDocument(null, this)).toBytes();
+
+  @override
+  void writeFields(BsonWriter writer) {
+    for (int i = 0; i < _names.length; i++) {
+      writer.writeValue(_names[i], _values[i]);
+    }
+  }
 
   /// The document as Extended JSON: JSON with objects like `{"$oid": "..."}`
   /// for the types that JSON does not have.

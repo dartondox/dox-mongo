@@ -1,3 +1,5 @@
+# The files share one server.
+concurrency: 1
 tags:
   # needs the internet: dart test --exclude-tags network
   network:
