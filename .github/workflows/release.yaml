@@ -41,7 +41,7 @@ jobs:
           v=$(sed -nE 's/^version:[[:space:]]*([^[:space:]]+).*/\1/p' "$dir/pubspec.yaml")
           [ "$package-v$v" = "$GITHUB_REF_NAME" ] || { echo "::error::tag $GITHUB_REF_NAME, pubspec $v"; exit 1; }
           echo "DIR=$dir" >> "$GITHUB_ENV"
-      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           sdk: stable
       - name: Publish to pub.dev
