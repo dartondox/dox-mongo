@@ -10,7 +10,7 @@ import 'package:dox_mongo_driver/src/url/concerns.dart';
 /// await posts.insertOne(post, session: session);
 /// // this one sees the new post, also on a secondary
 /// await posts.findOne(filter, session: session);
-/// session.end();
+/// await session.end();
 /// ```
 ///
 /// Use it for one command after the other, in the client and the isolate that

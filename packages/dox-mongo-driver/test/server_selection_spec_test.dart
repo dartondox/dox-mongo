@@ -141,7 +141,7 @@ String? _skip(Map<String, Object?> json) {
   }
   Map<String, Object?> preference =
       json['read_preference']! as Map<String, Object?>;
-  if (preference['mode'] == 'Primary' &&
+  if ((preference['mode'] ?? 'Primary') == 'Primary' &&
       preference['maxStalenessSeconds'] != null) {
     return 'the connection string refuses it, see mongo_url_test.dart';
   }
