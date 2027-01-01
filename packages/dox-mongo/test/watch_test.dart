@@ -64,6 +64,28 @@ void main() {
     await changes.cancel();
   });
 
+  test('a document that the model can not read', () async {
+    MongoChangeStream<Post> stream = Post().watch();
+    StreamSubscription<MongoChange<Post>> listener = stream.listen(null);
+    await stream.ready;
+    BsonDocument token = stream.resumeToken!;
+    await listener.cancel();
+    await Mongo.database().collection('posts').insertMany(<BsonDocument>[
+      for (String views in <String>['1', '"bad"', '3'])
+        BsonDocument.fromExtendedJson('{"title":"v","views":$views}'),
+    ]);
+    stream = Post().watch(startAfter: token);
+    StreamIterator<MongoChange<Post>> changes =
+        StreamIterator<MongoChange<Post>>(stream);
+    expect((await next(changes)).fullDocument!.views, 1);
+    await expectLater(changes.moveNext(), throwsA(isA<MongoException>()));
+    changes = StreamIterator<MongoChange<Post>>(
+      Post().watch(startAfter: stream.resumeToken),
+    );
+    expect((await next(changes)).fullDocument!.views, 3);
+    await changes.cancel();
+  });
+
   test('a soft delete is an update, and only the changes', () async {
     MongoChangeStream<Note> stream = Note().watch(fullDocument: null);
     StreamIterator<MongoChange<Note>> changes =

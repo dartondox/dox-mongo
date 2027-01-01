@@ -31,7 +31,7 @@ Future<void> main() async {
 
 A password can contain the characters `@`, `:`, `/`, `?`, `#`, `%` or `&`. Percent-encode these characters in the connection string. For example, write `p%40ss` for the password `p@ss`. The function `Uri.encodeComponent` does this for you.
 
-The driver opens connections when it needs them. The option `maxPoolSize` is the limit of the process for each server. Its default value is 100. The driver stops a connect after 15 seconds, also if `connectTimeoutMS` is longer.
+The driver opens connections when it needs them. The option `maxPoolSize` is the limit of the process for the commands on each server. Its default value is 100. Change streams have a second pool with the same limit. The driver stops a connect after 15 seconds, also if `connectTimeoutMS` is longer.
 
 To use TLS, add `tls=true`. If your server has a private certificate authority, also add `tlsCAFile=/path/to/ca.pem`.
 
@@ -132,9 +132,11 @@ MongoChangeStream<BsonDocument> next = posts.watch(
 );
 ```
 
+If the codec cannot read a document, the stream ends with an error. The `resumeToken` is then that of the bad change, so the next stream continues after it.
+
 ### Connections of the streams
 
-Each stream uses one connection while it waits. The streams have their own pool, so they do not stop your other commands. This pool also has a maximum of `maxPoolSize` connections for each server. If you have more streams than that, the streams take turns, and a change can come later. Thus, do not open one stream for each user. Open one stream and send its changes to all users.
+Each stream uses one connection while it waits. The streams have their own pool, so they do not stop your other commands. This pool also has a maximum of `maxPoolSize` connections for each server. If you have more streams than that, the streams take turns. Each turn can take one `maxAwaitTime`, so a change can come many seconds late. Thus, do not open one stream for each user. Open one stream and send its changes to all users. If you must have many streams, increase `maxPoolSize`.
 
 ## Use a transaction
 

@@ -202,23 +202,24 @@ final class MongoCollection<T> {
   /// - [fullDocument] and [fullDocumentBeforeChange]: which whole documents the
   ///   events have.
   /// - [startAfter]: goes on after an event, with the
-  ///   [MongoChangeStream.resumeToken] of another stream. [resumeAfter] is the
-  ///   same, but not for the token of an invalidate.
+  ///   [MongoChangeStream.resumeToken] of another stream.
   /// - [startAtOperationTime]: starts with the changes of this time, eg. that of
-  ///   [MongoSession.operationTime]. Without one of these three, it starts now.
+  ///   [MongoSession.operationTime]. Without one of these two, it starts now.
   /// - [maxAwaitTime]: how long the server waits for a change before it gives an
   ///   empty answer. A change comes at once in any case. The default is one
   ///   second.
   ///
   /// While it waits, a stream uses a connection of a second pool of its server.
   /// So it takes none from the other commands. That pool has `maxPoolSize`
-  /// connections too: more streams than that take turns, and can get a change up
-  /// to one [maxAwaitTime] later.
+  /// connections too. More streams than that take turns, and each turn can last
+  /// one [maxAwaitTime]: with 300 streams on 10 connections, a change can come
+  /// 30 seconds late. Then set a higher `maxPoolSize`, or open one stream and
+  /// give its events to many listeners. The `requestTimeout` of the client must
+  /// be longer than all the turns together.
   MongoChangeStream<T> watch({
     List<BsonWritable> pipeline = const <BsonWritable>[],
     MongoFullDocument? fullDocument,
     MongoFullDocumentBeforeChange? fullDocumentBeforeChange,
-    BsonDocument? resumeAfter,
     BsonDocument? startAfter,
     BsonTimestamp? startAtOperationTime,
     Duration? maxAwaitTime,
@@ -235,7 +236,6 @@ final class MongoCollection<T> {
           pipeline: pipeline,
           fullDocument: fullDocument,
           fullDocumentBeforeChange: fullDocumentBeforeChange,
-          resumeAfter: resumeAfter,
           startAfter: startAfter,
           startAtOperationTime: startAtOperationTime,
           maxAwaitTime: maxAwaitTime,

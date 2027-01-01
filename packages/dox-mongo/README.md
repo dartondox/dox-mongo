@@ -334,7 +334,7 @@ When the connection breaks, the stream continues automatically. To continue afte
 
 `watch()` has no conditions. Examine each change in the loop.
 
-Each Dox isolate that calls `watch()` gets all changes.
+Each Dox isolate that calls `watch()` gets all changes. The streams use a second pool, which also has a maximum of `maxPoolSize` connections.
 
 ## Add indexes
 

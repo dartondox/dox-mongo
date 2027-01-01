@@ -154,7 +154,8 @@ final class TopologyWatch extends Watch implements MonitorOwner {
   );
 
   /// See [clear]. What is wrong with one of the two pools of a server is wrong
-  /// with the other one too. No two pools have the same [generation].
+  /// with the other one too, so they are always cleared together. Thus it does not
+  /// matter that both can have the same [generation].
   bool _clear(MongoHost host, [int? generation]) {
     MongoPoolSettings commands = _poolOf(host);
     MongoPoolSettings streams = commands.forStreams;

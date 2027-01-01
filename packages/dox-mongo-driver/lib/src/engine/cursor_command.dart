@@ -24,7 +24,8 @@ final class Batch<T> {
   /// Where the next batch of a change stream starts. Null for other cursors.
   BsonDocument? resumeToken;
 
-  /// A row that could not be read. The cursor can still be open on the server.
+  /// The row after [rows] could not be read. The cursor can still be open on the
+  /// server.
   Object? error;
   StackTrace? stack;
 }
@@ -39,6 +40,9 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>>
 
   /// Goes over the rows.
   bool _skips = false;
+
+  /// Those that could be read.
+  List<T>? _rows;
 
   static final BsonFields _fields = BsonFields(const <String>[
     'firstBatch',
@@ -57,6 +61,7 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>>
   void reset() {
     super.reset();
     _batch = null;
+    _rows = null;
     _skips = false;
   }
 
@@ -85,7 +90,7 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>>
   @override
   void take(int field, BsonReader reader) {
     if (field != Reply.cursor) return super.take(field, reader);
-    List<T>? rows = _skips ? <T>[] : null;
+    List<T>? rows = _skips ? _rows ?? <T>[] : null;
     int? cursor;
     String? namespace;
     BsonDocument? resumeToken;
@@ -93,7 +98,7 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>>
     while (true) {
       switch (reader.nextField(_fields)) {
         case 0 || 3 when !_skips:
-          rows = <T>[];
+          rows = _rows = <T>[];
           reader.startArray();
           while (reader.next()) {
             reader.startDocument();

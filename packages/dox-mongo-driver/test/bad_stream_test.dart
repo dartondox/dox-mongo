@@ -39,6 +39,7 @@ Future<(List<MongoChange<BsonDocument>>, Object?)> watch(
   List<String>? names,
   Duration? most,
   bool isKilled = false,
+  String login = '',
 }) async {
   FakeMongo server = FakeMongo((FakePeer peer, FakeCommand command) {
     names?.add(command.name);
@@ -46,7 +47,7 @@ Future<(List<MongoChange<BsonDocument>>, Object?)> watch(
   });
   await server.start();
   MongoClient client = MongoClient.open(
-    'mongodb://127.0.0.1:${server.port}/?retryReads=false',
+    'mongodb://${login}127.0.0.1:${server.port}/?retryReads=false',
     requestTimeout: const Duration(seconds: 20),
   );
   List<MongoChange<BsonDocument>> events = <MongoChange<BsonDocument>>[];
@@ -138,18 +139,46 @@ void main() {
     }
   });
 
+  test('an error of the login of the second connection', () async {
+    for (int code in <int>[18, 91]) {
+      int logins = 0;
+      (List<MongoChange<BsonDocument>>, Object?) got = await watch(
+        (FakePeer peer, FakeCommand command) => switch (command.name) {
+          // the getMore has a connection of its own
+          'saslContinue' when ++logins == 2 => FakeMongo.reply(
+            command.id,
+            BsonDocument.fromExtendedJson(
+              '{"ok":0.0,"errmsg":"no","code":$code}',
+            ),
+          ),
+          'aggregate' => batch(command, <String>[]),
+          'getMore' => batch(command, <String>[good], cursor: 0),
+          _ => null,
+        },
+        login: 'u:${FakePeer.password}@',
+      );
+      if (code == 18) {
+        expect('${got.$2}', contains('the login failed'));
+        expect(got.$1, isEmpty);
+      } else {
+        expect(got.$2, isNull);
+        expect(got.$1, hasLength(1));
+      }
+    }
+  });
+
   test('a server that breaks each getMore gets a pause', () async {
-    for (String how in <String>['close', 'error']) {
+    for (String how in <String>['close', '43', '91']) {
       List<String> names = <String>[];
       (List<MongoChange<BsonDocument>>, Object?) got = await watch(
         (FakePeer peer, FakeCommand command) {
           if (command.name == 'aggregate') return batch(command, <String>[]);
           if (command.name != 'getMore') return null;
-          if (how == 'error') {
+          if (how != 'close') {
             return FakeMongo.reply(
               command.id,
               BsonDocument.fromExtendedJson(
-                '{"ok":0.0,"errmsg":"gone","code":43}',
+                '{"ok":0.0,"errmsg":"gone","code":$how}',
               ),
             );
           }

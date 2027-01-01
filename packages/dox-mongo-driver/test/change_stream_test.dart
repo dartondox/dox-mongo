@@ -245,6 +245,44 @@ void main() {
       );
     });
 
+    test('a document that the codec can not read', () async {
+      String name = await collection();
+      Listener<BsonDocument> start = await listen(rows(name).watch());
+      BsonDocument token = start.stream.resumeToken!;
+      await rows(name).insertMany(<BsonDocument>[
+        for (int i = 0; i < 10; i++)
+          Doc('{"_id":$i,"n":${i == 5 ? '"bad"' : i}}'),
+      ]);
+      await start.has(10);
+      MongoCollection<int> numbers = rows(name)
+          .withCodec<int>(const NumberCodec());
+      Listener<int> got = Listener<int>(numbers.watch(startAfter: token));
+      // the token is that of what the listener has, also when it is paused
+      got.subscription.onData((MongoChange<int> change) {
+        got.events.add(change);
+        if (got.events.length == 5) got.subscription.pause();
+      });
+      await got.has(5);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(got.errors, isEmpty);
+      expect('${got.stream.resumeToken}', '${got.events.last.resumeToken}');
+      got.subscription.resume();
+      await got.done;
+      expect(got.ids, <int>[0, 1, 2, 3, 4]);
+      expect(got.errors, hasLength(1));
+      expect('${got.stream.resumeToken}', '${start.events[5].resumeToken}');
+      // the app goes on after the bad one
+      Listener<int> next = Listener<int>(
+        numbers.watch(startAfter: got.stream.resumeToken),
+      );
+      await next.has(4);
+      expect(next.ids, <int>[6, 7, 8, 9]);
+      expect(next.errors, isEmpty);
+      await next.subscription.cancel();
+      await start.subscription.cancel();
+      await noCursor(name);
+    });
+
     test('a document that the server does not have ends the stream', () async {
       String name = await collection();
       await insert(name, 0, 1);
@@ -309,13 +347,6 @@ void main() {
       );
       await next.has(1);
       expect(next.ids, <int>[1]);
-      // the server says no to the other option
-      Listener<BsonDocument> bad = Listener<BsonDocument>(
-        rows(name).watch(resumeAfter: token),
-      );
-      await expectLater(bad.stream.ready, throwsA(isA<MongoServerException>()));
-      await bad.done;
-      expect(bad.errors, hasLength(1));
       await next.subscription.cancel();
       await noCursor(name);
     });
@@ -743,6 +774,19 @@ void main() {
         await set.startMember(primary);
       });
     });
+
+    test('shuts down', () async {
+      await underLoad(() async {
+        for (int i = 0; i < 2; i++) {
+          int primary = await set.primary();
+          await Future<void>.delayed(const Duration(seconds: 1));
+          await set.shutDown(primary);
+          await set.startMember(primary);
+          await set.isReady();
+        }
+      });
+      // a shutdown takes 15 seconds
+    }, timeout: const Timeout(Duration(minutes: 2)));
 
     test('steps down', () async {
       await underLoad(() async {

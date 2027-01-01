@@ -244,6 +244,13 @@ final class ReplicaSet {
   /// As a crash or a loss of power.
   Future<void> kill(int port) => _docker(<String>['kill', _member(port)]);
 
+  /// A clean shutdown, as for an upgrade: first it gives its work to another
+  /// one. Ends when the server is gone.
+  Future<void> shutDown(int port) async {
+    await _docker(<String>['kill', '--signal=TERM', _member(port)]);
+    await _docker(<String>['wait', _member(port)]);
+  }
+
   /// It does not answer, and its connections stay.
   Future<void> pause(int port) => _docker(<String>['pause', _member(port)]);
   Future<void> unpause(int port) => _docker(<String>['unpause', _member(port)]);

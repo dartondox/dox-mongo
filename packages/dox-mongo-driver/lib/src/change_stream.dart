@@ -6,7 +6,6 @@ final class WatchOptions {
     required List<BsonWritable> pipeline,
     this.fullDocument,
     this.fullDocumentBeforeChange,
-    this.resumeAfter,
     this.startAfter,
     this.startAtOperationTime,
     this.maxAwaitTime,
@@ -29,7 +28,6 @@ final class WatchOptions {
   final List<BsonDocument> _pipeline;
   final MongoFullDocument? fullDocument;
   final MongoFullDocumentBeforeChange? fullDocumentBeforeChange;
-  final BsonDocument? resumeAfter;
   final BsonDocument? startAfter;
   final BsonTimestamp? startAtOperationTime;
   final Duration? maxAwaitTime;
@@ -75,7 +73,7 @@ final class MongoChangeStream<T> extends MongoCursor<MongoChange<T>> {
     this._target,
     BsonCodec<T> codec,
     this._options,
-  ) : _resumeToken = _options.startAfter ?? _options.resumeAfter,
+  ) : _resumeToken = _options.startAfter,
       super(
         cluster,
         session,
@@ -119,7 +117,7 @@ final class MongoChangeStream<T> extends MongoCursor<MongoChange<T>> {
       ..startArray('pipeline')
       ..startDocument()
       ..startDocument(r'$changeStream');
-    BsonDocument? resumeAfter = _options.resumeAfter;
+    BsonDocument? resumeAfter;
     BsonDocument? startAfter = _options.startAfter;
     BsonTimestamp? startAt = _options.startAtOperationTime;
     if (isResume) {
@@ -155,19 +153,20 @@ final class MongoChangeStream<T> extends MongoCursor<MongoChange<T>> {
 
   static const int _cursorNotFound = 43;
 
-  /// MongoDB 9.0 sends it with no label to the streams of a primary that steps
-  /// down. The spec wants the label, but then each election ends the stream.
-  static const int _interruptedByElection = 11602;
+  /// The one retry code that needs the label: a test of the spec wants that.
+  static const int _hostUnreachable = 6;
   static const String _resumable = 'ResumableChangeStreamError';
 
-  /// The rules of the spec `change-streams`. What the driver could not read is
-  /// no reason: it would be the same again.
+  /// The rules of the spec `change-streams`, and the codes of a retry: a primary
+  /// that shuts down refuses the login of a new connection, which never has the
+  /// label, and MongoDB 9.0 leaves it out at a step-down. What the driver could
+  /// not read is no reason: it would be the same again.
   static bool _isResumable(Object error) => switch (error) {
     MongoConnectionException() || MongoTimeoutException() => true,
     MongoServerException(:int code) =>
       code == _cursorNotFound ||
-          code == _interruptedByElection ||
-          error.hasLabel(_resumable),
+          error.hasLabel(_resumable) ||
+          code != _hostUnreachable && RetryRules.readCodes.contains(code),
     _ => false,
   };
 
@@ -279,6 +278,9 @@ final class MongoChangeStream<T> extends MongoCursor<MongoChange<T>> {
   /// Where the stream is: a new one with `startAfter: resumeToken` goes on after
   /// the last event that the listener got. Null before the stream is open.
   ///
+  /// When an event can not be read, eg. by the codec, the stream ends with the
+  /// error, and this is the token of that event: a new stream goes on after it.
+  ///
   /// Keep this one, and not only that of the events: it also moves on while no
   /// event comes, and the server forgets a place that is too old. To store it as
   /// text, use [BsonDocument.toExtendedJson].
@@ -308,7 +310,18 @@ final class MongoChangeStream<T> extends MongoCursor<MongoChange<T>> {
   }
 
   @override
-  late final Stream<MongoChange<T>> _out = _rows.stream.map(_give);
+  late final Stream<MongoChange<T>> _out = _rows.stream
+      .map(_give)
+      .handleError(_tell);
+
+  /// The listener gets [error] now. When it is that of an event, the stream is
+  /// after this event: else each new stream would end at the same place.
+  void _tell(Object error, StackTrace stack) {
+    if (identical(error, _rowError)) {
+      _resumeToken = (_codec as ChangeReader<T>).token ?? _resumeToken;
+    }
+    Error.throwWithStackTrace(error, stack);
+  }
 
   @override
   Future<List<MongoChange<T>>> toList() async {

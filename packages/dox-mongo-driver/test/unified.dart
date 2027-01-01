@@ -119,7 +119,7 @@ final class SpecTest {
     'rename': <String>{'to'},
     'createChangeStream': <String>{
       ...<String>{'pipeline', 'batchSize', 'comment', 'fullDocument'},
-      ...<String>{'fullDocumentBeforeChange', 'startAfter', 'resumeAfter'},
+      ...<String>{'fullDocumentBeforeChange', 'startAfter'},
     },
     'iterateUntilDocumentOrError': <String>{},
     // of the test runner
@@ -913,7 +913,6 @@ final class SpecTest {
       batchSize: batchSize,
       comment: comment,
       session: session,
-      resumeAfter: _document(a['resumeAfter']),
       startAfter: _document(a['startAfter']),
     );
   }

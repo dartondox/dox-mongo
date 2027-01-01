@@ -142,9 +142,12 @@ final class MongoTruncatedArray {
 
 /// Reads the events, with the codec of the collection for the documents.
 final class ChangeReader<T> extends RowReader<MongoChange<T>> {
-  const ChangeReader(this._codec);
+  ChangeReader(this._codec);
 
   final BsonCodec<T> _codec;
+
+  /// That of the last event, also of one that could not be read.
+  BsonDocument? token;
 
   // in the order of the server
   static final BsonFields _fields = BsonFields(const <String>[
@@ -166,7 +169,7 @@ final class ChangeReader<T> extends RowReader<MongoChange<T>> {
 
   @override
   MongoChange<T> read(BsonReader reader) {
-    BsonDocument? token;
+    BsonDocument? token = this.token = null;
     String? type;
     BsonTimestamp? clusterTime;
     DateTime? wallTime;
@@ -181,7 +184,7 @@ final class ChangeReader<T> extends RowReader<MongoChange<T>> {
       if (field >= 0 && reader.isNull) continue;
       switch (field) {
         case 0:
-          token = reader.readDocument();
+          token = this.token = reader.readDocument();
         case 1:
           type = reader.readString();
         case 2:

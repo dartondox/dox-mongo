@@ -7,6 +7,7 @@ import 'package:dox_mongo_driver/src/engine/cluster.dart';
 import 'package:dox_mongo_driver/src/engine/command.dart';
 import 'package:dox_mongo_driver/src/engine/cursor_command.dart';
 import 'package:dox_mongo_driver/src/engine/fields.dart';
+import 'package:dox_mongo_driver/src/engine/retry_rules.dart';
 import 'package:dox_mongo_driver/src/engine/server.dart';
 import 'package:dox_mongo_driver/src/engine/session_state.dart';
 import 'package:dox_mongo_driver/src/exceptions.dart';
@@ -141,7 +142,18 @@ final class MongoCursor<T> extends Stream<T> {
 
   String get _collection => _namespace.substring(_namespace.indexOf('.') + 1);
 
-  /// The next rows. There are more when [_id] is not 0 after it.
+  /// Of the row that comes after the last batch: nobody can read it.
+  Object? _rowError;
+  StackTrace? _rowStack;
+
+  void _checkRows() {
+    if (_rowError case Object error) {
+      Error.throwWithStackTrace(error, _rowStack!);
+    }
+  }
+
+  /// The next rows. There are more when [_id] is not 0 after it. Call
+  /// [_checkRows] when they are used.
   Future<List<T>> _fetch() async {
     _cluster.enter();
     try {
@@ -155,7 +167,10 @@ final class MongoCursor<T> extends Stream<T> {
       _id = batch.cursor;
       _namespace = batch.namespace;
       if (batch.error != null) {
-        Error.throwWithStackTrace(batch.error!, batch.stack!);
+        _rowError = batch.error;
+        _rowStack = batch.stack;
+        _kill();
+        return batch.rows;
       }
       _took(batch);
       List<T> rows = batch.rows;
@@ -263,6 +278,7 @@ final class MongoCursor<T> extends Stream<T> {
     while (_hasMore) {
       all.addAll(await _fetch());
     }
+    _checkRows();
     return all;
   }
 
@@ -276,6 +292,7 @@ final class MongoCursor<T> extends Stream<T> {
           // [_leave] closed the cursor
           if (_isLeft) return;
         }
+        _checkRows();
         if (_rows.isPaused && _hasMore) {
           _waits = true;
           return;

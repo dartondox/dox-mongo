@@ -30,8 +30,9 @@ import 'package:dox_mongo_driver/src/url/mongo_settings.dart';
 ///
 /// Connections open when they are needed. All isolates that open the same
 /// connection string share the pools: `maxPoolSize` is the limit of the process
-/// for each server. One small connection more asks each server how it is, and
-/// two for a member of a replica set.
+/// for the commands on each server, and once more for its change streams. One
+/// small connection more asks each server how it is, and two for a member of a
+/// replica set.
 ///
 /// When the primary of a replica set goes away, the commands wait for the next
 /// one, for `serverSelectionTimeoutMS` at most.
@@ -113,7 +114,6 @@ final class MongoClient {
     List<BsonWritable> pipeline = const <BsonWritable>[],
     MongoFullDocument? fullDocument,
     MongoFullDocumentBeforeChange? fullDocumentBeforeChange,
-    BsonDocument? resumeAfter,
     BsonDocument? startAfter,
     BsonTimestamp? startAtOperationTime,
     Duration? maxAwaitTime,
@@ -130,7 +130,6 @@ final class MongoClient {
           pipeline: pipeline,
           fullDocument: fullDocument,
           fullDocumentBeforeChange: fullDocumentBeforeChange,
-          resumeAfter: resumeAfter,
           startAfter: startAfter,
           startAtOperationTime: startAtOperationTime,
           maxAwaitTime: maxAwaitTime,

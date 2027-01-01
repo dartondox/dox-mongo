@@ -101,7 +101,8 @@ final class RetryRules {
 
   // ---- retry ----
 
-  static const Set<int> _readCodes = <int>{
+  /// The codes that say: another try, eg. on the next primary, can work.
+  static const Set<int> readCodes = <int>{
     ...<int>{6, 7, 89, 91, 134, 189, 262},
     ...<int>{9001, 10107, 11600, 11602, 13435, 13436},
   };
@@ -125,7 +126,7 @@ final class RetryRules {
         _settings!.retryReads &&
             switch (_error) {
               MongoConnectionException() => true,
-              MongoServerException(:int code) => _readCodes.contains(code),
+              MongoServerException(:int code) => readCodes.contains(code),
               _ => false,
             },
       Retry.write =>
