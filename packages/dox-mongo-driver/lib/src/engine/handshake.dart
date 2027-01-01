@@ -70,7 +70,8 @@ final class Handshake {
     BsonWriter out = _start('hello');
     out
       ..writeBool('helloOk', true)
-      ..writeDocument('client', _client(_settings.appName));
+      ..writeDocument('client', client(_settings.appName))
+      ..writeString('backpressure', backpressure);
     MongoCredential? credential = _credential;
     if (credential != null) {
       out
@@ -91,7 +92,12 @@ final class Handshake {
   /// connection.
   static const int _maxClient = 512;
 
-  static BsonDocument _client(String? appName) {
+  /// The server can say that it has too much to do, see the spec
+  /// `client-backpressure`.
+  static const String backpressure = '2';
+
+  /// What the server writes in its log about this client.
+  static BsonDocument client(String? appName) {
     BsonDocument client = _describe(appName, full: true);
     return client.toBytes().length <= _maxClient
         ? client

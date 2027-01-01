@@ -300,16 +300,20 @@ final class DocumentCommand extends Command<BsonDocument> {
   void read(Uint8List b, ByteData d, int at, int end) =>
       result = documentOf(b, d, at, end, id);
 
-  /// The answer to the message [id]. Throws the error that the server sent.
+  /// The answer to the message [id], see [OpMsg.open]. Throws the error that the
+  /// server sent.
   static BsonDocument documentOf(
     Uint8List b,
     ByteData d,
     int at,
     int end,
-    int id,
-  ) {
-    Reply().readReply(OpMsg.open(b, d, at, end, id));
-    return const BsonDocumentCodec().read(OpMsg.open(b, d, at, end, id));
+    int id, {
+    bool many = false,
+  }) {
+    Reply().readReply(OpMsg.open(b, d, at, end, id, many: many));
+    return const BsonDocumentCodec().read(
+      OpMsg.open(b, d, at, end, id, many: many),
+    );
   }
 }
 

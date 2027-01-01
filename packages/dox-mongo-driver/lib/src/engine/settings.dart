@@ -22,6 +22,13 @@ final class MongoPoolSettings extends PoolSettings {
   /// For `maxPoolSize=0`. The system has fewer sockets than this.
   static const int _noLimit = 1 << 20;
 
+  /// The connects at the same time, as in the spec
+  /// `connection-monitoring-and-pooling`: a server that just started must not
+  /// get a hundred logins at once.
+  // the same for all pools, so it is not in the [key]
+  @override
+  int get maxConnecting => 2;
+
   @override
   String? get unixPath => server.isSocket ? host : null;
 

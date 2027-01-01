@@ -58,15 +58,21 @@ abstract final class OpMsg {
     out.startDocument();
   }
 
+  /// The flag of a question: the server can send many answers.
+  static const int manyAnswers = 1 << 16;
+
+  /// The flag of an answer: another one comes, and nobody asks for it.
+  static const int _moreComes = 2;
+
   /// Writes the head of the whole message. Gives its id.
-  static int finish(BsonWriter out) {
+  static int finish(BsonWriter out, {int flags = 0}) {
     int id = _lastId = (_lastId + 1) & 0x7fffffff;
     out.outData
       ..setInt32(0, out.len, Endian.little)
       ..setInt32(4, id, Endian.little)
       ..setInt32(8, 0, Endian.little)
       ..setInt32(12, _opCode, Endian.little)
-      ..setUint32(16, 0, Endian.little);
+      ..setUint32(16, flags, Endian.little);
     return id;
   }
 
@@ -84,17 +90,31 @@ abstract final class OpMsg {
     return length > end - at ? -1 : at + length;
   }
 
+  /// The id of the message at [at].
+  static int idOf(ByteData d, int at) => d.getInt32(at + 4, Endian.little);
+
+  /// Another answer comes after the one at [at].
+  static bool hasMore(ByteData d, int at) =>
+      d.getUint32(at + 16, Endian.little) & _moreComes != 0;
+
   /// The document of the message `b[at..end]`, which must be the answer to the
-  /// message [id].
-  static BsonReader open(Uint8List b, ByteData d, int at, int end, int id) {
+  /// message [id]. [many]: see [manyAnswers].
+  static BsonReader open(
+    Uint8List b,
+    ByteData d,
+    int at,
+    int end,
+    int id, {
+    bool many = false,
+  }) {
     if (d.getInt32(at + 12, Endian.little) != _opCode) _bad('an unknown kind');
     if (d.getInt32(at + 8, Endian.little) != id) {
       _bad('it is for another command');
     }
     int flags = d.getUint32(at + 16, Endian.little);
-    // Bit 1 says that more messages come, and nobody asked for that. The others
-    // have no meaning yet, and only those from 16 on can be ignored.
-    if (flags & 0xfffe != 0) _bad('unknown flags');
+    // Bit 1 says that more messages come. The others have no meaning yet, and
+    // only those from 16 on can be ignored.
+    if (flags & (many ? 0xfffc : 0xfffe) != 0) _bad('unknown flags');
     // A checksum. TCP and TLS have their own, so nobody looks at it.
     if (flags & 1 != 0) end -= 4;
     int body = at + _headLength + 1;
