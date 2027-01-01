@@ -240,7 +240,9 @@ final class BsonReader {
       case 0x01:
         double value = _data.getFloat64(_take(8), Endian.little);
         return _wholeOf(value) ??
-            (throw BsonException('The field "$_label" is $value, not an int'));
+            (throw BsonException(
+              'The field "$_label" is a double that is not an int',
+            ));
     }
     throw _wrong('an int');
   }
@@ -266,9 +268,7 @@ final class BsonReader {
     if (_type != 0x09) throw _wrong('a DateTime');
     int millis = _data.getInt64(_take(8), Endian.little);
     return _timeOf(millis) ??
-        (throw BsonException(
-          'The time "$_label" is too far for a DateTime: $millis ms',
-        ));
+        (throw BsonException('The time "$_label" is too far for a DateTime'));
   }
 
   ObjectId readObjectId() {
