@@ -114,18 +114,17 @@ final class MongoDriver extends PoolDriver {
     '${c.errorText(error)}',
   );
 
-  /// The keys of the settings that had their warnings in this isolate.
+  /// The warnings that this isolate gave.
   static final Set<String> _warned = <String>{};
 
   /// Says what was ignored in a connection string, one time.
-  static void warn(MongoPoolSettings settings) {
-    List<String> warnings = settings.mongo.warnings;
-    if (warnings.isEmpty || !_warned.add(settings.key)) return;
+  static void warn(List<String> warnings) {
+    if (warnings.isEmpty) return;
     // When nobody reads stderr any more, the write is an error of [done], and
     // one that nobody hears would end the app.
     stderr.done.ignore();
     for (String warning in warnings) {
-      stderr.writeln('[mongo] warning: $warning');
+      if (_warned.add(warning)) stderr.writeln('[mongo] warning: $warning');
     }
   }
 }

@@ -164,22 +164,33 @@ extension type const Doc._(BsonDocument document) implements BsonDocument {
   Doc(String json) : document = BsonDocument.fromExtendedJson(json);
 }
 
-/// Runs [body] with a client and an empty database.
-Future<void> withDatabase(
-  String name,
-  Future<void> Function(MongoClient client, MongoDatabase database) body, [
-  String options = '',
-]) async {
-  MongoTestServer server = await MongoTestServer.start();
-  MongoClient client = MongoClient.open(
-    server.url(options),
-    requestTimeout: const Duration(seconds: 30),
-  );
-  MongoDatabase database = client.database(name);
-  try {
-    await database.runCommand(Doc('{"dropDatabase":1}'));
-    await body(client, database);
-  } finally {
-    client.close();
+/// Passes the bytes of each connection on to a server.
+final class Proxy {
+  Proxy._(this._server, this._to) {
+    _server.listen(_forward);
+  }
+
+  final ServerSocket _server;
+  final int _to;
+
+  /// [host]: an address, or a path for a Unix socket.
+  static Future<Proxy> start(Object host, int to) async =>
+      Proxy._(await ServerSocket.bind(host, 0), to);
+
+  Future<void> stop() => _server.close();
+
+  Future<void> _forward(Socket client) async {
+    Socket server = await Socket.connect('127.0.0.1', _to);
+    server.addStream(client).whenComplete(server.destroy).ignore();
+    client.addStream(server).whenComplete(client.destroy).ignore();
+  }
+}
+
+/// Waits until [isTrue], for 10 seconds at most.
+Future<void> until(Future<bool> Function() isTrue) async {
+  Stopwatch time = Stopwatch()..start();
+  while (!await isTrue()) {
+    if (time.elapsed.inSeconds >= 10) throw StateError('it did not happen');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
   }
 }

@@ -65,7 +65,7 @@ final class MongoClient {
       settings.hosts.single,
       timeout: requestTimeout.inMicroseconds,
     );
-    MongoDriver.warn(pool);
+    MongoDriver.warn(settings.warnings);
     return MongoClient._(MongoServer(mongo.open(pool)), settings.database);
   }
 
@@ -86,7 +86,8 @@ final class MongoClient {
   /// client with the same settings closes.
   ///
   /// Call it in the isolate that opened the client. In another isolate it
-  /// closes only the client there.
+  /// closes only the client there. A client of [MongoClient.fromHandle] in the
+  /// isolate that opened it also gives back an open.
   void close() {
     MongoCursor.closeAll(_server);
     _server.close();
