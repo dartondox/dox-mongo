@@ -408,6 +408,121 @@ void main() {
       expect(await rows.countDocuments(Doc('{}')), 1);
     });
 
+    test('of a run that failed does not get into the next one', () async {
+      MongoClient client = open();
+      MongoCollection<BsonDocument> rows = await empty(client, 'again');
+      await rows.insertOne(Doc('{"_id":1,"n":0}'));
+      Doc one = Doc('{"_id":1}');
+      Doc add = Doc(r'{"$inc":{"n":1}}');
+      Completer<void> isAgain = Completer<void>();
+      late Future<void> late;
+      late MongoSession last;
+      int runs = 0;
+      await client.transaction((MongoSession session) async {
+        last = session;
+        if (++runs == 1) {
+          late = expectLater(
+            isAgain.future.then(
+              (_) => rows.updateOne(one, add, session: session),
+            ),
+            throwsA(
+              isA<MongoException>().having(
+                (MongoException e) => e.message,
+                'message',
+                contains('session has ended'),
+              ),
+            ),
+          );
+          throw const MongoException(
+            'a conflict',
+            labels: <String>[MongoException.transient],
+          );
+        }
+        await rows.updateOne(one, add, session: session);
+        isAgain.complete();
+        await late;
+      });
+      expect(runs, 2);
+      expect((await rows.findOne(one))!.getInt('n'), 1);
+      await expectLater(
+        rows.updateOne(one, add, session: last),
+        throwsA(isA<MongoException>()),
+      );
+    });
+
+    test(
+      'of a run that ended its transaction itself does not go out',
+      () async {
+        MongoClient client = open('maxPoolSize=1');
+        MongoCollection<BsonDocument> rows = await empty(client, 'itself');
+        await rows.insertOne(Doc('{"_id":0}'));
+        late Future<void> late;
+        int runs = 0;
+        await client.transaction((MongoSession session) async {
+          if (++runs == 1) {
+            await session.abortTransaction();
+            rows
+                .find(Doc(r'{"$where":"sleep(500) || true"}'))
+                .toList()
+                .ignore();
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            late = expectLater(
+              rows.insertOne(Doc('{"_id":1}'), session: session),
+              throwsA(isA<MongoException>()),
+            );
+            throw const MongoException(
+              'a conflict',
+              labels: <String>[MongoException.transient],
+            );
+          }
+          await rows.insertOne(Doc('{"_id":2}'), session: session);
+          await late;
+        });
+        expect(runs, 2);
+        expect(await rows.countDocuments(all), 2);
+      },
+    );
+
+    test('keeps its server session until it ended', () async {
+      MongoClient client = open('maxPoolSize=1');
+      MongoCollection<BsonDocument> rows = await empty(client, 'ended');
+      MongoSession first = client.startSession();
+      await rows.findOne(all, session: first);
+      await rows.insertOne(Doc('{"_id":0}'));
+      rows.find(Doc(r'{"$where":"sleep(500) || true"}')).toList().ignore();
+      // it is on its way
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      Future<void> write = rows.insertOne(Doc('{"_id":1}'), session: first);
+      String id = '${first.id}';
+      await first.end();
+      MongoSession second = client.startSession()..startTransaction();
+      expect('${second.id}', isNot(id));
+      await rows.insertOne(Doc('{"_id":2}'), session: second);
+      await write;
+      await second.commitTransaction();
+      await second.end();
+      expect(await rows.countDocuments(all), 3);
+    });
+
+    test('and is too big does not start the transaction', () async {
+      MongoClient client = open();
+      MongoCollection<BsonDocument> rows = await empty(client, 'big');
+      MongoSession session = client.startSession()..startTransaction();
+      await expectLater(
+        client
+            .database('sets')
+            .runCommand(
+              BsonDocument()..setString('ping', 'x' * 48000100),
+              session: session,
+            ),
+        throwsA(isA<MongoException>()),
+      );
+      await rows.insertOne(Doc('{"_id":1}'), session: session);
+      await session.commitTransaction();
+      await session.end();
+      expect(await rows.countDocuments(all), 1);
+    });
+
     test('does not join the transaction after it', () async {
       MongoClient client = open('maxPoolSize=1');
       MongoCollection<BsonDocument> rows = await empty(client, 'early');

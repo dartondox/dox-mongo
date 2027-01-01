@@ -128,6 +128,9 @@ final class MongoClient {
   /// Give the session to each command, or it is not a part of the transaction.
   /// An error of [body] aborts it, and comes out of this method.
   ///
+  /// The session is only for this run of [body]: a command that comes later
+  /// fails.
+  ///
   /// [body] can run more than once: eg. when another transaction changed the
   /// same document, or when the primary went away. So it must change nothing
   /// outside of the database. Let the errors of the commands go out of it, or
@@ -142,15 +145,15 @@ final class MongoClient {
     Duration? maxCommitTime,
   }) async {
     SessionState state = SessionState(_cluster, isOfApp: true, isCausal: true);
-    MongoSession session = MongoSession(state);
     try {
-      return await state.repeat<R>(
-        () => session.startTransaction(
-          readConcernLevel: readConcernLevel,
-          writeConcern: writeConcern,
-          maxCommitTime: maxCommitTime,
-        ),
-        () => body(session),
+      return await SessionState.repeat<R>(
+        () => state = state.next()
+          ..start(
+            readConcernLevel: readConcernLevel,
+            writeConcern: writeConcern,
+            maxCommitTime: maxCommitTime,
+          ),
+        () => body(MongoSession(state)),
       );
     } finally {
       state.end();

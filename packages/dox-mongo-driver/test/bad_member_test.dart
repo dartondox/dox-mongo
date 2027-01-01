@@ -422,7 +422,13 @@ void main() {
     tell(50);
     cluster.report(ServerError.network(host, 'broken', 0));
     expect(cluster.topology!.primary, isNull);
+    cluster.report(ServerError.network(host, 'broken again', 0));
     tell(50);
+    expect(cluster.topology!.primary, isNull, reason: 'they are from before');
+    tell(51);
+    expect(cluster.topology!.primary, isNotNull);
+    cluster.report(ServerError.network(host, 'broken', 1));
+    tell(51);
     expect(cluster.topology!.primary, isNull, reason: 'they are from before');
     cluster.ended(const MongoException('the watch broke'));
     tell(1);

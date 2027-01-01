@@ -131,7 +131,8 @@ final class Cluster extends WatchListener {
     if (topology == null || isClosed) return;
     Topology? next = error.change(topology);
     if (next == null) return;
-    _bad[error.host] = topology[error.host]!.number;
+    // after the first error the state here has no number
+    _bad[error.host] ??= topology[error.host]!.number;
     _know(next);
     if (_told.add((error.host, error.generation, error.clears))) {
       tell(WatchOrder.failed(error));

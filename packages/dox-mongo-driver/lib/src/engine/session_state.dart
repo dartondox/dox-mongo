@@ -41,16 +41,62 @@ final class SessionState {
   ClusterTime? clusterTime;
   BsonTimestamp? operationTime;
 
+  /// The [server] is not of this one any more. It stays here for its id.
+  bool _isGiven = false;
+
+  /// See [next]. A command that still waits must not go out: its number would
+  /// end the transaction that runs now.
+  bool hasNext = false;
+
+  /// The commands of a session of the app that have no end yet.
+  int _running = 0;
+
+  void began() => _running++;
+
+  void finished() {
+    _running--;
+    if (isEnded) _give();
+  }
+
   void end() {
     if (isEnded) return;
     isEnded = true;
-    ServerSession? server = _server;
-    if (server != null) cluster.giveSession(server);
+    _give();
   }
+
+  /// Not while a command uses it: that one can take a number after the next
+  /// session did, and the server refuses the lower one.
+  void _give() {
+    ServerSession? server = _server;
+    if (server == null || _running > 0 || _isGiven) return;
+    _isGiven = true;
+    cluster.giveSession(server);
+  }
+
+  /// Ends this one, and gives another one that goes on after it. A command that
+  /// an earlier run of a transaction left behind has this one, so it can not
+  /// get into the next run.
+  SessionState next() {
+    SessionState next =
+        SessionState(cluster, isOfApp: isOfApp, isCausal: isCausal)
+          ..clusterTime = clusterTime
+          ..operationTime = operationTime;
+    // the app can have ended it
+    if (!isEnded) {
+      next._server = _server;
+      isEnded = _isGiven = true;
+    }
+    hasNext = true;
+    return next;
+  }
+
+  static const MongoException hasEnded = MongoException(
+    'the session has ended',
+  );
 
   /// Throws when a command of [other] can not use it.
   void check(Cluster other) {
-    if (isEnded) throw const MongoException('the session has ended');
+    if (isEnded) throw hasEnded;
     if (!identical(cluster, other)) {
       throw const MongoException('the session is of another client');
     }
@@ -217,7 +263,11 @@ final class SessionState {
 
   static const int _maxTimeExpired = 50;
 
-  Future<void> _pause(int attempt, Stopwatch time, MongoException last) async {
+  static Future<void> _pause(
+    int attempt,
+    Stopwatch time,
+    MongoException last,
+  ) async {
     double most = min(5 * pow(1.5, attempt).toDouble(), 500);
     Duration wait = Duration(
       microseconds: (_random.nextDouble() * most * 1000).round(),
@@ -233,18 +283,21 @@ final class SessionState {
   );
 
   /// Runs [body] in a transaction until it is committed, see
-  /// `MongoClient.transaction`. [start]: starts one.
-  Future<R> repeat<R>(void Function() start, Future<R> Function() body) async {
+  /// `MongoClient.transaction`. [start]: starts one, and gives its session.
+  static Future<R> repeat<R>(
+    SessionState Function() start,
+    Future<R> Function() body,
+  ) async {
     Stopwatch time = Stopwatch()..start();
     MongoException? last;
     for (int attempt = 0; ; attempt++) {
       if (last != null) await _pause(attempt, time, last);
-      start();
+      SessionState state = start();
       R result;
       try {
         result = await body();
       } on Object catch (e) {
-        if (isInTransaction) await abort();
+        if (state.isInTransaction) await state.abort();
         if (e is! MongoException || !e.hasLabel(MongoException.transient)) {
           rethrow;
         }
@@ -253,8 +306,8 @@ final class SessionState {
         continue;
       }
       // the body can end it itself
-      if (!isInTransaction) return result;
-      last = await _commitOrFail(time);
+      if (!state.isInTransaction) return result;
+      last = await state._commitOrFail(time);
       if (last == null) return result;
     }
   }

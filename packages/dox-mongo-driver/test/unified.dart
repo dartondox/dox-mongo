@@ -852,12 +852,13 @@ final class SpecTest {
         return session.end();
       case 'withTransaction':
         SessionState state = stateOfSession(session)!;
-        return state.repeat<Object?>(
-          () => session.startTransaction(
-            readConcernLevel: level,
-            writeConcern: concern,
-            maxCommitTime: maxTime,
-          ),
+        return SessionState.repeat<Object?>(
+          () => state
+            ..start(
+              readConcernLevel: level,
+              writeConcern: concern,
+              maxCommitTime: maxTime,
+            ),
           () async {
             for (Json operation in _list(a['callback'])) {
               await _check(operation, throwsOn: true);

@@ -323,6 +323,7 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
     SessionState? session = this.session;
     bool isEnd = retry == Retry.end;
     bool isInTransaction = this.isInTransaction;
+    if (session != null && session.hasNext) throw SessionState.hasEnded;
     if (transaction case int number) session!.mustHave(number, isEnd: isEnd);
     // A write that was called before the transaction started gets no number: a
     // higher one than that of the transaction would end it.
@@ -374,7 +375,6 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
         throw const MongoException('a transaction needs a replica set');
       }
       _isFirst = true;
-      session.step = TransactionStep.running;
     }
     out.writeValue('txnNumber', BsonInt64(transaction!));
     if (_isFirst) {
@@ -481,6 +481,8 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
     to.outData.setInt32(body, to.len - body, Endian.little);
     id = OpMsg.finish(to, start: start);
     sentOn = to;
+    // not before: one that is too big does not go out, and the next is the first
+    if (_isFirst) session!.step = TransactionStep.running;
     assert(_show(Uint8List.sublistView(to.out, start, to.len)));
   }
 
@@ -569,7 +571,16 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
   void enter() {}
 
   /// It can be cancelled from now on.
-  void enlist() => _token?._running.add(this);
+  void enlist() {
+    _token?._running.add(this);
+    SessionState? session = this.session;
+    if (session == null || !session.isOfApp) return;
+    _isCounted = true;
+    session.began();
+  }
+
+  /// Its [session] waits for the end of it.
+  bool _isCounted = false;
 
   @override
   void refuse(Object error) => cluster.failed(this, error, null);
@@ -594,6 +605,7 @@ abstract base class Command<R> extends PoolRequest with StopRequest, Reply {
     }
     ServerSession? lease = _lease;
     if (lease != null && session == null) cluster.giveSession(lease);
+    if (_isCounted) session!.finished();
     error == null ? done.complete(result) : done.completeError(error, stack);
   }
 
