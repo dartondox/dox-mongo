@@ -74,6 +74,8 @@ abstract final class Mongo {
   ///
   /// ```dart
   /// await Mongo.transaction(() async {
+  ///   Order order = await Order().findOrFail(id);
+  ///   order.isPaid = true;
   ///   await order.save();
   ///   await Stock()
   ///       .where(StockFields.item, order.item)
@@ -90,9 +92,16 @@ abstract final class Mongo {
   /// transaction already.
   ///
   /// [body] can run more than once, eg. when another transaction changed the
-  /// same document. So it must change nothing outside of the database. Models
-  /// that it wrote are set back: `exists`, the times, and what `update()`
-  /// and `refresh()` took from the database.
+  /// same document. So it must change nothing outside of the database. And read
+  /// a model in [body] before you calculate with its values, or use
+  /// `increment()`: with a model from outside, a second run calculates with the
+  /// result of the first one.
+  ///
+  /// When a run does not come into effect, the models that it wrote are set
+  /// back: `exists`, and what `save()`, `update()`, `delete()`, `restore()` and
+  /// `refresh()` put into their fields. Values that the app set stay, and so
+  /// does the id. Not set back are the times of an insert that failed, and the
+  /// fields of an object that had only an id.
   ///
   /// Inside of another transaction of the same [connection], [body] is a part
   /// of that one. An error in it aborts all of it, also when the outer body
@@ -110,7 +119,7 @@ abstract final class Mongo {
     if (outer != null) return outer.join(body);
     TransactionRun? run;
     try {
-      return await client(connection).transaction<R>(
+      R result = await client(connection).transaction<R>(
         (MongoSession session) {
           run?.undo();
           return (run = TransactionRun(connection, session)).run(body);
@@ -119,6 +128,8 @@ abstract final class Mongo {
         writeConcern: writeConcern,
         maxCommitTime: maxCommitTime,
       );
+      run?.committed();
+      return result;
     } on Object {
       run?.undo();
       rethrow;
@@ -133,6 +144,10 @@ abstract final class Mongo {
   ///     .collection('logs')
   ///     .insertOne(log, session: Mongo.session());
   /// ```
+  ///
+  /// Await such a command alone, with no other query at the same time. Do not
+  /// catch its errors in the body: the server aborted the transaction then, and
+  /// the body would run again and again.
   static MongoSession? session([String name = defaultName]) =>
       (TransactionRun.of(name)?..check())?.session;
 

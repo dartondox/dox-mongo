@@ -299,11 +299,11 @@ await note.restore();
 The writes in a transaction all occur together, or none of them occurs. A transaction is possible only on a replica set.
 
 ```dart
-Note history = Note()..text = 'The title was Hello';
 await Mongo.transaction(() async {
-  post.title = 'Hello again';
-  await post.save();
-  await history.save();
+  Post current = await Post().findOrFail(post.id!);
+  current.views = current.views! + 10;
+  await current.save();
+  await (Note()..text = 'Hello got 10 views').save();
 });
 ```
 
@@ -313,6 +313,7 @@ All model queries in the function are a part of the transaction, also the querie
 - If a query or an inner transaction fails, the full transaction stops, also when you catch the error.
 - Write `await` before each query. A query that starts after the end of the function throws an error.
 - Your function can run more than one time. For example, this occurs when a different transaction changed the same document. Thus, do not send an email or change a variable of your app in the function.
+- Read a model in the function before you calculate with its values, or use `increment()`. If you read it before the function, a second run adds the 10 views again.
 
 When a transaction stops, the models that it saved or deleted get their old state back. Thus you can save them again.
 

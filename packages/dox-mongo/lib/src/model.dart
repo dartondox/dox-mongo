@@ -206,6 +206,8 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
   /// [exists] is true for them.
   Future<void> insertMany(List<M> models) async {
     if (models.isEmpty) return;
+    // the app can change its list before the answer comes
+    models = models.toList();
     DateTime now = _now();
     for (M model in models) {
       model
@@ -243,6 +245,7 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
   /// the case that the write does not come into effect.
   void _remember(TransactionRun? run) {
     if (run == null) return;
+    run.check();
     // with no fields, it is only a new object of the same class
     M old = $codec.read(BsonReader(BsonDocument().toBytes()));
     SavedValues oldSaved = old._saved!;

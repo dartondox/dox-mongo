@@ -237,6 +237,36 @@ void main() {
     });
   });
 
+  test('a conflict in a transaction of another connection', () async {
+    Post hit = titled('hit')..views = 0;
+    await hit.save();
+    int outer = 0;
+    int inner = 0;
+    await Mongo.transaction(() async {
+      outer++;
+      await Post().count();
+      if (outer == 1) {
+        await Zone.root.run(
+          () => Post().where(PostFields.title, 'hit').update(<Change<Post>>[
+            PostFields.rating.set(1),
+          ]),
+        );
+      }
+      await Mongo.transaction(() async {
+        inner++;
+        Post other = titled('o')..withConnection('other');
+        await other.save();
+        await Post().where(PostFields.title, 'hit').update(<Change<Post>>[
+          PostFields.views.increment(),
+        ]);
+      }, connection: 'other');
+    }).timeout(const Duration(seconds: 10));
+    // only the outer one can begin again with new data
+    expect((outer, inner), (2, 2));
+    expect((await Post().find(hit.id!))!.views, 1);
+    expect(await Post().withConnection('other').count(), 1);
+  });
+
   group('the models after an abort', () {
     Future<void> aborted(Future<void> Function() body) => expectLater(
       Mongo.transaction(() async {
@@ -589,6 +619,37 @@ void main() {
         expect(runs, 1);
         expect(await outside('p$round'), 10);
       }
+    });
+
+    test('the app changes its list and its query while they wait', () async {
+      Future<void> insert() {
+        List<Post> batch = <Post>[];
+        List<Future<void>> all = <Future<void>>[];
+        for (int i = 0; i < 3; i++) {
+          batch.addAll(<Post>[titled('batch'), titled('batch')]);
+          all.add(Post().insertMany(batch));
+          batch.clear();
+        }
+        return Future.wait(all);
+      }
+
+      await insert();
+      expect(await outside('batch'), 6);
+      await Mongo.transaction(insert);
+      expect(await outside('batch'), 12);
+
+      Post post = titled('a')..views = 1;
+      await post.save();
+      await Mongo.transaction(() async {
+        Future<int> first = Post().count();
+        QueryBuilder<Post> query = post.where(PostFields.views, 1);
+        Future<int> changed = query.update(<Change<Post>>[
+          PostFields.rating.set(2),
+        ]);
+        query.where(PostFields.title, 'nope');
+        await first;
+        expect(await changed, 1);
+      });
     });
 
     test('the first error comes out, and nothing is written', () async {

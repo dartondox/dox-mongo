@@ -103,7 +103,15 @@ final class TransactionRun {
       }
       check();
       return result;
-    } on Object {
+    } on Object catch (e, stack) {
+      // Only the outer body can help then. With the label, the driver would
+      // run this one again and again.
+      if (_isOuterFailed) {
+        if (e is! MongoException || !e.hasLabel(MongoException.transient)) {
+          rethrow;
+        }
+        Error.throwWithStackTrace(e.relabeled(const <String>[]), stack);
+      }
       // The driver must see that the body can run again, also when the app made
       // another error of it.
       if (_failure case (MongoException error, StackTrace stack)
@@ -120,6 +128,15 @@ final class TransactionRun {
     }
   }
 
+  /// This runs inside of a transaction of another connection, and that one has
+  /// an error.
+  bool get _isOuterFailed {
+    for (TransactionRun run in _all()?.values ?? const <TransactionRun>[]) {
+      if (run._failure != null && !run._isOver) return true;
+    }
+    return false;
+  }
+
   /// Runs the [body] of a transaction inside of this one.
   Future<R> join<R>(Future<R> Function() body) async {
     check();
@@ -132,6 +149,10 @@ final class TransactionRun {
   }
 
   void onUndo(ModelUndo undo) => _undo.add(undo);
+
+  /// It is committed. A timer that the body started can keep this object, and
+  /// must not keep the models.
+  void committed() => _undo.clear();
 
   /// Nothing of this run is in the database.
   void undo() {

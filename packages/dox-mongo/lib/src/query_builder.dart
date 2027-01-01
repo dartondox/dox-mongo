@@ -90,15 +90,21 @@ abstract class QueryBuilder<M extends Model<M>>
 
   // ---- filter ----
 
+  /// The conditions of the app. Null: none.
+  _Clause? get _where {
+    _Clause? where = _lazyState?.where;
+    if (where == null || where.isEmpty) return null;
+    // in a transaction the command can wait, and the query can change
+    return _run == null ? where : where.copy();
+  }
+
   /// The conditions, and that of the soft deletes. [trash] comes before the
   /// setting of the query.
   _Filter _filter({_Condition? first, _Trash? trash}) {
     _QueryState? state = _lazyState;
     return _Filter(<_Condition>[
       ?first,
-      // in a transaction the command can wait, and the query can change
-      if (state != null && !state.where.isEmpty)
-        _run == null ? state.where : state.where.copy(),
+      ?_where,
       if (_isSoft)
         ...switch (trash ?? state?.trash ?? _Trash.without) {
           _Trash.without => const <_Condition>[
@@ -585,10 +591,9 @@ final class _ModelQuery<M extends Model<M>> extends QueryBuilder<M> {
 
   /// The document of the model, when it matches the conditions.
   List<_Condition> get _conditions {
-    _QueryState? state = _lazyState;
     return <_Condition>[
-      if (state != null && !state.where.isEmpty) state.where,
-      if (state?.trash == _Trash.only)
+      ?_where,
+      if (_lazyState?.trash == _Trash.only)
         const _Null(SoftDeletes._deletedAt, r'$ne'),
     ];
   }
@@ -647,10 +652,11 @@ final class _ModelQuery<M extends Model<M>> extends QueryBuilder<M> {
 
   Future<int> _change(ObjectId id, UpdateChanges<M> changes) async {
     if (changes.isEmpty) return 0;
+    _Filter filter = _Filter(<_Condition>[_IdCondition(id), ..._conditions]);
     _model._remember(_run);
     M? row = await _send(
       (MongoSession? session) => _collection.findOneAndUpdate(
-        _Filter(<_Condition>[_IdCondition(id), ..._conditions]),
+        filter,
         changes,
         returnNew: true,
         session: session,

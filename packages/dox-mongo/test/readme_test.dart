@@ -111,13 +111,13 @@ void main() {
     ]);
     expect(taken, 1);
 
-    Note history = Note()..text = 'The title was Hello';
     await Mongo.transaction(() async {
-      post.title = 'Hello again';
-      await post.save();
-      await history.save();
+      Post current = await Post().findOrFail(post.id!);
+      current.views = current.views! + 10;
+      await current.save();
+      await (Note()..text = 'Hello got 10 views').save();
     });
-    expect((await Post().find(post.id!))?.title, 'Hello again');
+    expect((await Post().find(post.id!))?.views, 11);
     expect(await Note().count(), 2);
 
     await post.delete();
