@@ -128,7 +128,8 @@ final class ScriptedServer {
       'mongodb://${greets ? '' : 'u:${FakePeer.password}@'}'
       '127.0.0.1:${_server.port}/'
       // a pool of its own: one of the last run can still close a cursor
-      '?maxPoolSize=1&appName=${++_runs}',
+      // and no retry: the answers are for one connection
+      '?maxPoolSize=1&retryReads=false&retryWrites=false&appName=${++_runs}',
     );
     MongoDatabase db = client.database('a');
     MongoCollection<BsonDocument> rows = db.collection('b');
