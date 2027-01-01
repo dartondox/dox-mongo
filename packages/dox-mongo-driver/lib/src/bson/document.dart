@@ -180,15 +180,15 @@ final class BsonDocument extends BsonValue implements BsonWritable {
     throw _wrongType(name, value.type, want);
   }
 
+  /// The BSON bytes.
+  Uint8List toBytes() => (BsonWriter(256)..writeDocument(null, this)).toBytes();
+
   @override
   void writeFields(BsonWriter writer) {
     for (int i = 0; i < _names.length; i++) {
       writer.writeValue(_names[i], _values[i]);
     }
   }
-
-  /// The BSON bytes.
-  Uint8List toBytes() => (BsonWriter(256)..writeDocument(null, this)).toBytes();
 
   /// The document as Extended JSON: JSON with objects like `{"$oid": "..."}`
   /// for the types that JSON does not have.
