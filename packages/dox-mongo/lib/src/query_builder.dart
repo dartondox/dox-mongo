@@ -4,7 +4,7 @@ enum _Trash { without, with_, only }
 
 /// What a query has. A model that was read has none, so it stays small.
 final class _QueryState {
-  _Clause where = _Clause();
+  final _Clause where = _Clause();
 
   /// The path, and 1 or -1.
   List<(String, int)>? order;
@@ -38,8 +38,14 @@ abstract class QueryBuilder<M extends Model<M>>
   @override
   QueryBuilder<M> get _self => this;
 
+  bool get _isSoft => this is SoftDeletes<M>;
+
   @override
-  _Clause get _where => _state.where;
+  QueryBuilder<M> _add(_Condition condition, {required bool isOr}) {
+    QueryBuilder<M> query = _self;
+    query._state.where.add(condition, isOr: isOr);
+    return query;
+  }
 
   /// All commands of the models go through here. A session of a transaction
   /// goes here too, when the driver has them.
@@ -73,14 +79,15 @@ abstract class QueryBuilder<M extends Model<M>>
 
   // ---- filter ----
 
-  /// The conditions, and that of the soft deletes.
-  _Filter _filter([_Condition? first]) {
+  /// The conditions, and that of the soft deletes. [trash] comes before the
+  /// setting of the query.
+  _Filter _filter({_Condition? first, _Trash? trash}) {
     _QueryState? state = _lazyState;
     return _Filter(<_Condition>[
       ?first,
       if (state != null && !state.where.isEmpty) state.where,
-      if (this is SoftDeletes<M>)
-        ...switch (state?.trash ?? _Trash.without) {
+      if (_isSoft)
+        ...switch (trash ?? state?.trash ?? _Trash.without) {
           _Trash.without => const <_Condition>[
             _Null(SoftDeletes._deletedAt, r'$eq'),
           ],
@@ -94,15 +101,17 @@ abstract class QueryBuilder<M extends Model<M>>
 
   /// Also finds soft deleted documents.
   QueryBuilder<M> withTrash() {
-    _state.trash = _Trash.with_;
-    return this;
+    QueryBuilder<M> query = _self;
+    query._state.trash = _Trash.with_;
+    return query;
   }
 
   /// Finds only soft deleted documents.
   QueryBuilder<M> onlyTrashed() {
     _softOnly('onlyTrashed');
-    _state.trash = _Trash.only;
-    return this;
+    QueryBuilder<M> query = _self;
+    query._state.trash = _Trash.only;
+    return query;
   }
 
   // ---- order and limit ----
@@ -122,13 +131,14 @@ abstract class QueryBuilder<M extends Model<M>>
         'Must be asc or desc',
       ),
     };
-    List<(String, int)> all = _state.order ??= <(String, int)>[];
+    QueryBuilder<M> query = _self;
+    List<(String, int)> all = query._state.order ??= <(String, int)>[];
     // a second order of the same field changes nothing, and is no valid BSON
     for ((String, int) other in all) {
-      if (other.$1 == field.$path) return this;
+      if (other.$1 == field.$path) return query;
     }
     all.add((field.$path, order));
-    return this;
+    return query;
   }
 
   QueryBuilder<M> orderByDesc<V>(ModelField<M, V> field) =>
@@ -136,14 +146,16 @@ abstract class QueryBuilder<M extends Model<M>>
 
   /// At most [count] documents. 0 gives none.
   QueryBuilder<M> limit(int count) {
-    _state.limit = RangeError.checkNotNegative(count, 'count');
-    return this;
+    QueryBuilder<M> query = _self;
+    query._state.limit = RangeError.checkNotNegative(count, 'count');
+    return query;
   }
 
   /// Leaves out the first [count] documents.
   QueryBuilder<M> offset(int count) {
-    _state.offset = RangeError.checkNotNegative(count, 'count');
-    return this;
+    QueryBuilder<M> query = _self;
+    query._state.offset = RangeError.checkNotNegative(count, 'count');
+    return query;
   }
 
   _Sort? get _sort {
@@ -157,12 +169,14 @@ abstract class QueryBuilder<M extends Model<M>>
     MongoCollection<R> collection, {
     BsonWritable? projection,
     int batchSize = 0,
+    int? limit,
+    int? offset,
   }) => collection.find(
     _filter(),
     projection: projection,
     sort: _sort,
-    skip: _lazyState?.offset ?? 0,
-    limit: _lazyState?.limit ?? 0,
+    skip: offset ?? _lazyState?.offset ?? 0,
+    limit: limit ?? _lazyState?.limit ?? 0,
     batchSize: batchSize,
   );
 
@@ -209,7 +223,7 @@ abstract class QueryBuilder<M extends Model<M>>
       await getFirst() ?? (throw ModelNotFoundException($collection));
 
   /// The document with this [id], or null.
-  Future<M?> find(ObjectId id) => _first(_filter(_IdCondition(id)));
+  Future<M?> find(ObjectId id) => _first(_filter(first: _IdCondition(id)));
 
   /// [find] with the hex text of an id, eg. from a route. Null also for a text
   /// that is not an id.
@@ -240,11 +254,13 @@ abstract class QueryBuilder<M extends Model<M>>
     int before = page - 1 > _maxOffset ~/ perPage
         ? _maxOffset
         : (page - 1) * perPage;
-    limit(perPage).offset(before);
     List<M> data;
     int total;
     try {
-      (data, total) = await (get(), count()).wait;
+      (data, total) = await (
+        _cursor<M>(_collection, limit: perPage, offset: before).toList(),
+        count(),
+      ).wait;
     } on ParallelWaitError<(List<M>?, int?), (AsyncError?, AsyncError?)> catch (
       e
     ) {
@@ -266,21 +282,21 @@ abstract class QueryBuilder<M extends Model<M>>
 
   /// A write of a query needs a condition, so that a mistake does not change
   /// the whole collection.
-  void _checkWrite(String method) {
+  void _checkWrite(String method, {bool hasId = false}) {
     _QueryState? state = _lazyState;
-    if (state == null || state.where.isEmpty) {
+    if (!hasId && (state == null || state.where.isEmpty)) {
       throw StateError(
         '$method() needs a condition, or a model with an id. For all '
         'documents, use whereRaw(BsonDocument())',
       );
     }
-    if (state.limit != null || state.offset != 0) {
+    if (state != null && (state.limit != null || state.offset != 0)) {
       throw StateError('$method() can not have a limit() or an offset()');
     }
   }
 
   void _softOnly(String method) {
-    if (this is! SoftDeletes<M>) {
+    if (!_isSoft) {
       throw StateError('$method() needs @MongoModel(softDelete: true)');
     }
   }
@@ -323,9 +339,10 @@ abstract class QueryBuilder<M extends Model<M>>
   Future<int> _updateAll(
     UpdateChanges<M> changes, {
     bool upsert = false,
+    _Trash? trash,
   }) async {
     MongoUpdateResult result = await _collection.updateMany(
-      _filter(),
+      _filter(trash: trash),
       changes,
       upsert: upsert,
     );
@@ -348,7 +365,7 @@ abstract class QueryBuilder<M extends Model<M>>
   ///
   /// It needs a condition. For all documents, use `whereRaw(BsonDocument())`.
   Future<int> delete() async {
-    if (this is! SoftDeletes<M>) return forceDelete();
+    if (!_isSoft) return forceDelete();
     _checkWrite('delete');
     return _updateAll(_softDelete(_now()));
   }
@@ -358,8 +375,10 @@ abstract class QueryBuilder<M extends Model<M>>
   /// [onlyTrashed].
   Future<int> forceDelete() async {
     _checkWrite('forceDelete');
-    if (_state.trash == _Trash.without) _state.trash = _Trash.with_;
-    return (await _collection.deleteMany(_filter())).deletedCount;
+    bool isOnly = _state.trash == _Trash.only;
+    return (await _collection.deleteMany(
+      _filter(trash: isOnly ? _Trash.only : _Trash.with_),
+    )).deletedCount;
   }
 
   /// Brings back the soft deleted documents that the query finds, and gives how
@@ -367,8 +386,7 @@ abstract class QueryBuilder<M extends Model<M>>
   Future<int> restore() async {
     UpdateChanges<M> changes = _restore();
     _checkWrite('restore');
-    _state.trash = _Trash.only;
-    return _updateAll(changes);
+    return _updateAll(changes, trash: _Trash.only);
   }
 
   // ---- count and the others ----
@@ -384,21 +402,33 @@ abstract class QueryBuilder<M extends Model<M>>
 
   Future<bool> hasNoRows() async => !await hasRows();
 
+  /// The path for a calculation. Each document must have one value there, and
+  /// the server gives a list for a path through a list.
+  static String _pathOf<M, V>(ReadField<M, V> field) {
+    if (!field.$isInList) return field.$path;
+    throw ArgumentError(
+      'The field "${field.$path}" is in the items of a list, so a document has '
+      r'many values. Use aggregate() with a $unwind stage for the list',
+    );
+  }
+
   /// The sum of [field]. Null when there are no documents.
   Future<V?> sum<V extends num>(ReadField<M, V> field) =>
-      _total<V>(_Accumulator(r'$sum', field.$path), field.$codec);
+      _total<V>(_Accumulator(r'$sum', _pathOf(field)), field.$codec);
 
   /// The average of [field]. Null when no document has it.
-  Future<double?> avg<V extends num>(ReadField<M, V> field) =>
-      _total<double>(_Accumulator(r'$avg', field.$path), const DoubleCodec());
+  Future<double?> avg<V extends num>(ReadField<M, V> field) => _total<double>(
+    _Accumulator(r'$avg', _pathOf(field)),
+    const DoubleCodec(),
+  );
 
   /// The smallest value of [field]. Null when no document has it.
   Future<V?> min<V>(ReadField<M, V> field) =>
-      _total<V>(_Accumulator(r'$min', field.$path), field.$codec);
+      _total<V>(_Accumulator(r'$min', _pathOf(field)), field.$codec);
 
   /// The biggest value of [field]. Null when no document has it.
   Future<V?> max<V>(ReadField<M, V> field) =>
-      _total<V>(_Accumulator(r'$max', field.$path), field.$codec);
+      _total<V>(_Accumulator(r'$max', _pathOf(field)), field.$codec);
 
   Future<V?> _total<V>(_Accumulator accumulator, ValueCodec<V> codec) async {
     List<Group<String, V?>> rows = await _groups<String, V>(
@@ -432,7 +462,7 @@ abstract class QueryBuilder<M extends Model<M>>
   ///     await Post().groupBy(PostFields.status).count();
   /// ```
   GroupedQuery<M, K> groupBy<K>(ReadField<M, K> field) =>
-      GroupedQuery<M, K>._(this, field);
+      GroupedQuery<M, K>._(this, _pathOf(field), field.$codec);
 
   /// Runs the [stages] of an aggregation on the documents that the query finds,
   /// in its order and with its limit. [codec] reads the rows:
@@ -465,6 +495,105 @@ abstract class QueryBuilder<M extends Model<M>>
       }
     }
     return rows;
+  }
+}
+
+/// The query that `where()` and the others of a model start.
+///
+/// When the model has an id, `update()`, `delete()`, `forceDelete()` and
+/// `restore()` are for its document, and the object changes too. All reads are
+/// for the whole collection, as in dox_orm.
+final class _ModelQuery<M extends Model<M>> extends QueryBuilder<M> {
+  _ModelQuery(this._model) {
+    _useConnection(_model._connection);
+  }
+
+  final Model<M> _model;
+
+  @override
+  String get $collection => _model.$collection;
+
+  @override
+  BsonCodec<M> get $codec => _model.$codec;
+
+  @override
+  bool get $timestamps => _model.$timestamps;
+
+  @override
+  bool get _isSoft => _model._isSoft;
+
+  /// The document of the model, when it matches the conditions.
+  List<_Condition> get _conditions {
+    _QueryState? state = _lazyState;
+    return <_Condition>[
+      if (state != null && !state.where.isEmpty) state.where,
+      if (state?.trash == _Trash.only)
+        const _Null(SoftDeletes._deletedAt, r'$ne'),
+    ];
+  }
+
+  @override
+  Future<int> update(List<Change<M>> changes, {bool upsert = false}) async {
+    ObjectId? id = _model._checkId();
+    if (id == null) return super.update(changes, upsert: upsert);
+    if (upsert) {
+      throw ArgumentError.value(upsert, 'upsert', 'Only for a query, not here');
+    }
+    _checkWrite('update', hasId: true);
+    return _change(id, _stamped(changes));
+  }
+
+  @override
+  Future<int> restore() async {
+    ObjectId? id = _model._checkId();
+    if (id == null) return super.restore();
+    _checkWrite('restore', hasId: true);
+    return _change(id, _restore());
+  }
+
+  @override
+  Future<int> delete() async {
+    ObjectId? id = _model._checkId();
+    return id == null ? super.delete() : _deleteThis(id, isForced: !_isSoft);
+  }
+
+  @override
+  Future<int> forceDelete() async {
+    ObjectId? id = _model._checkId();
+    return id == null ? super.forceDelete() : _deleteThis(id, isForced: true);
+  }
+
+  Future<int> _deleteThis(ObjectId id, {required bool isForced}) async {
+    _checkWrite('delete', hasId: true);
+    try {
+      await _model.onDeleting();
+    } on CancelModelEvent {
+      return 0;
+    }
+    List<_Condition> conditions = _conditions;
+    int count = isForced
+        ? (await _collection.deleteOne(
+            _Filter(<_Condition>[_IdCondition(id), ...conditions]),
+          )).deletedCount
+        : await _change(id, _softDelete(_now()));
+    // the document can be there, with other values
+    if (count == 0 && conditions.isNotEmpty) return 0;
+    // so save() makes the document again
+    if (isForced) _model._saved = null;
+    await _model.onDeleted();
+    return count;
+  }
+
+  Future<int> _change(ObjectId id, UpdateChanges<M> changes) async {
+    if (changes.isEmpty) return 0;
+    M? row = await _collection.findOneAndUpdate(
+      _Filter(<_Condition>[_IdCondition(id), ..._conditions]),
+      changes,
+      returnNew: true,
+    );
+    if (row == null) return 0;
+    _model._take(row, changes.names);
+    return 1;
   }
 }
 

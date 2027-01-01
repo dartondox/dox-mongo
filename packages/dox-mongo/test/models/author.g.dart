@@ -59,26 +59,31 @@ final class AuthorCodec extends EmbeddedCodec<Author> {
 
 mixin _$AuthorPaths<M> {
   String get $path;
+  bool get $hasItems;
 
   ModelField<M, String> get name =>
-      ModelField<M, String>('${$path}.name', const StringCodec());
+      ModelField<M, String>('${$path}.name', const StringCodec(), $hasItems);
   ModelField<M, String> get city =>
-      ModelField<M, String>('${$path}.city', const StringCodec());
+      ModelField<M, String>('${$path}.city', const StringCodec(), $hasItems);
 }
 
 /// The fields of a [Author] in the model [M].
 final class AuthorFields<M>
     extends ModelFieldOf<M, Author, Author Function(Author)>
     with _$AuthorPaths<M> {
-  const AuthorFields(String path) : super(path, const AuthorCodec());
+  const AuthorFields(String path, [bool isInList = false])
+    : super(path, const AuthorCodec(), isInList);
 }
 
 /// The fields of the items of a list of [Author] in the model [M].
 final class AuthorListFields<M>
     extends ModelFieldOf<M, List<Author>, List<Author> Function(List<Author>)>
     with _$AuthorPaths<M> {
-  const AuthorListFields(String path)
-    : super(path, const ListCodec<Author>(AuthorCodec()));
+  const AuthorListFields(String path, [bool isInList = false])
+    : super(path, const ListCodec<Author>(AuthorCodec()), isInList);
+
+  @override
+  bool get $hasItems => true;
 }
 
 /// Reads and writes [Comment] as BSON.
@@ -167,20 +172,23 @@ final class CommentCodec extends EmbeddedCodec<Comment> {
 
 mixin _$CommentPaths<M> {
   String get $path;
+  bool get $hasItems;
 
   ModelField<M, String> get text =>
-      ModelField<M, String>('${$path}.text', const StringCodec());
+      ModelField<M, String>('${$path}.text', const StringCodec(), $hasItems);
   ModelField<M, int> get likes =>
-      ModelField<M, int>('${$path}.likes', const IntCodec());
-  AuthorFields<M> get by => AuthorFields<M>('${$path}.by');
-  CommentListFields<M> get replies => CommentListFields<M>('${$path}.replies');
+      ModelField<M, int>('${$path}.likes', const IntCodec(), $hasItems);
+  AuthorFields<M> get by => AuthorFields<M>('${$path}.by', $hasItems);
+  CommentListFields<M> get replies =>
+      CommentListFields<M>('${$path}.replies', $hasItems);
 }
 
 /// The fields of a [Comment] in the model [M].
 final class CommentFields<M>
     extends ModelFieldOf<M, Comment, Comment Function(Comment)>
     with _$CommentPaths<M> {
-  const CommentFields(String path) : super(path, const CommentCodec());
+  const CommentFields(String path, [bool isInList = false])
+    : super(path, const CommentCodec(), isInList);
 }
 
 /// The fields of the items of a list of [Comment] in the model [M].
@@ -188,6 +196,9 @@ final class CommentListFields<M>
     extends
         ModelFieldOf<M, List<Comment>, List<Comment> Function(List<Comment>)>
     with _$CommentPaths<M> {
-  const CommentListFields(String path)
-    : super(path, const ListCodec<Comment>(CommentCodec()));
+  const CommentListFields(String path, [bool isInList = false])
+    : super(path, const ListCodec<Comment>(CommentCodec()), isInList);
+
+  @override
+  bool get $hasItems => true;
 }

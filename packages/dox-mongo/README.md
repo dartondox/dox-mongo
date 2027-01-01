@@ -87,6 +87,14 @@ The build makes these classes:
 - `PostGenerator` adds `id`, `createdAt` and `updatedAt`.
 - `PostFields` has the typed fields for your queries.
 
+A new field with a default, for example `int views = 0`, does not change the old documents. A query for `0` does not find them. Write the value in the old documents one time:
+
+```dart
+int filled = await Post()
+    .whereNull(PostFields.views)
+    .update(<Change<Post>>[PostFields.views.set(0)]);
+```
+
 The database has the field names in `snake_case`. To change one name, use `@Field(name: 'other')`. To keep a field out of the JSON, use `@Field(hidden: true)`.
 
 ## Save a document
@@ -131,6 +139,8 @@ Post? first = await Post().where(PostFields.title, 'Hello').getFirst();
 
 Post().where(PostFields.title, 5); // compile error
 ```
+
+`where()` on a model starts a new query. If you add conditions in steps, keep the result of the first call in a variable.
 
 Each condition also has a form with `or`, for example `orWhere`.
 
@@ -239,6 +249,8 @@ int liked = await Post()
     ]);
 ```
 
+`set()` on a field of an embedded document makes that document if it is not there. The new document has only that field. If the class needs more fields, set the full document.
+
 To add a document when the query finds none, use `update(changes, upsert: true)`.
 
 ## Delete documents
@@ -314,6 +326,8 @@ List<Group<String, int>> cities = await Post()
     .groupBy(PostFields.author.city)
     .count();
 ```
+
+These methods cannot read a field in a list of embedded documents. For such a field, use `aggregate()` with the stage `$unwind`.
 
 For all other calculations, use `aggregate()` with the stages of MongoDB. The codec sets the type of the rows: a model, an `@Embedded()` class or `BsonDocument`.
 

@@ -17,16 +17,28 @@ typedef ReadField<M, V> = ModelFieldOf<M, V, Object?>;
 // Names with $, because the fields of an embedded document are members of a
 // subclass, eg. PostFields.author.name.
 class ModelFieldOf<M, V, I> {
-  const ModelFieldOf(this.$path, this.$codec);
+  const ModelFieldOf(this.$path, this.$codec, [this.$isInList = false]);
 
   /// The name in the database, eg. `title` or `author.city`.
   final String $path;
   final ValueCodec<V> $codec;
+
+  /// The path goes through a list, eg. `comments.text`: a document has one value
+  /// for each item.
+  final bool $isInList;
+
+  /// For the generated code: [$isInList] for the fields below this one.
+  bool get $hasItems => $isInList;
 }
 
 /// The changes of a field for `update()`, and its order in an index.
 extension FieldChanges<M, V> on ModelField<M, V> {
   /// Sets the field to [value].
+  ///
+  /// For a field of an embedded document, eg. `PostFields.author.city`, the
+  /// server makes that document when it is not there. It then has only this
+  /// field. When its class needs another one, the next read is an error: set
+  /// the whole document, or add a condition that it is there.
   Change<M> set(V value) => _ValueChange<M, V>(r'$set', $path, $codec, value);
 
   /// Removes the field: the model then has null.

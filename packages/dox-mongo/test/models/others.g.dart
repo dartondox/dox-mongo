@@ -20,7 +20,7 @@ abstract class AllTypesGenerator extends Model<AllTypes> {
   bool get $timestamps => false;
 
   @override
-  _$AllTypesSaved $snapshot() {
+  SavedValues $snapshot() {
     AllTypes m = this as AllTypes;
     return _$AllTypesSaved(
       m.isGood,
@@ -168,7 +168,7 @@ final class _$AllTypesSaved extends SavedValues {
   List<DateTime>? times;
   List<List<int>>? matrix;
   a.Author? writer;
-  int? count2;
+  int count2;
 }
 
 /// Reads and writes [AllTypes] as BSON.
@@ -191,7 +191,6 @@ final class AllTypesCodec implements BsonCodec<AllTypes> {
   AllTypes read(BsonReader reader) {
     final BsonFields names = _names;
     final AllTypes m = AllTypes();
-    bool has8 = false;
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -216,15 +215,10 @@ final class AllTypesCodec implements BsonCodec<AllTypes> {
           if (!reader.isNull)
             m.writer = const a.AuthorCodec().readValue(reader);
         case 8:
-          if (!reader.isNull) {
-            m.count2 = reader.readInt();
-            has8 = true;
-          }
+          if (!reader.isNull) m.count2 = reader.readInt();
 
         case BsonFields.end:
-          final _$AllTypesSaved saved = m.$snapshot();
-          if (!has8) saved.count2 = null;
-          m.$markSaved(saved);
+          m.$markSaved();
           return m;
       }
     }
@@ -295,7 +289,7 @@ abstract class NoteGenerator extends Model<Note> with SoftDeletes<Note> {
   bool get $timestamps => true;
 
   @override
-  _$NoteSaved $snapshot() {
+  SavedValues $snapshot() {
     Note m = this as Note;
     return _$NoteSaved(m.text, m.rank, m.createdAt, m.updatedAt, m.deletedAt);
   }
@@ -398,7 +392,6 @@ final class NoteCodec implements BsonCodec<Note> {
   Note read(BsonReader reader) {
     final BsonFields names = _names;
     final Note m = Note();
-
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -415,9 +408,7 @@ final class NoteCodec implements BsonCodec<Note> {
           if (!reader.isNull) m.deletedAt = reader.readDateTime();
 
         case BsonFields.end:
-          final _$NoteSaved saved = m.$snapshot();
-
-          m.$markSaved(saved);
+          m.$markSaved();
           return m;
       }
     }
@@ -468,7 +459,7 @@ abstract class HookedGenerator extends Model<Hooked> {
   bool get $timestamps => true;
 
   @override
-  _$HookedSaved $snapshot() {
+  SavedValues $snapshot() {
     Hooked m = this as Hooked;
     return _$HookedSaved(m.name, m.createdAt, m.updatedAt);
   }
@@ -547,7 +538,6 @@ final class HookedCodec implements BsonCodec<Hooked> {
   Hooked read(BsonReader reader) {
     final BsonFields names = _names;
     final Hooked m = Hooked();
-
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -560,9 +550,7 @@ final class HookedCodec implements BsonCodec<Hooked> {
           if (!reader.isNull) m.updatedAt = reader.readDateTime();
 
         case BsonFields.end:
-          final _$HookedSaved saved = m.$snapshot();
-
-          m.$markSaved(saved);
+          m.$markSaved();
           return m;
       }
     }
@@ -605,7 +593,7 @@ abstract class BagGenerator extends Model<Bag> {
   bool get $timestamps => true;
 
   @override
-  _$BagSaved $snapshot() {
+  SavedValues $snapshot() {
     Bag m = this as Bag;
     return _$BagSaved(
       const ListCodec<BsonDocument>(DocumentCodec()).copyOrNull(m.items),
@@ -692,7 +680,6 @@ final class BagCodec implements BsonCodec<Bag> {
   Bag read(BsonReader reader) {
     final BsonFields names = _names;
     final Bag m = Bag();
-
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -707,9 +694,7 @@ final class BagCodec implements BsonCodec<Bag> {
           if (!reader.isNull) m.updatedAt = reader.readDateTime();
 
         case BsonFields.end:
-          final _$BagSaved saved = m.$snapshot();
-
-          m.$markSaved(saved);
+          m.$markSaved();
           return m;
       }
     }
@@ -744,5 +729,170 @@ abstract final class BagFields {
   static const ModelField<Bag, DateTime> updatedAt = ModelField<Bag, DateTime>(
     'updated_at',
     const DateTimeCodec(),
+  );
+}
+
+/// The queries and `save()` of [Counter].
+abstract class CounterGenerator extends Model<Counter> {
+  @override
+  String get $collection => 'counter';
+
+  @override
+  BsonCodec<Counter> get $codec => const CounterCodec();
+
+  @override
+  bool get $timestamps => false;
+
+  @override
+  SavedValues $snapshot() {
+    Counter m = this as Counter;
+    return _$CounterSaved(
+      m.title,
+      m.views,
+      const ListCodec<String>(StringCodec()).copy(m.tags),
+      m.isOpen,
+    );
+  }
+
+  @override
+  void $compare(
+    covariant _$CounterSaved saved,
+    UpdateChanges<Counter> changes,
+  ) {
+    Counter m = this as Counter;
+    changes.check(CounterFields.title, m.title, saved.title);
+    changes.check(CounterFields.views, m.views, saved.views);
+    changes.check(CounterFields.tags, m.tags, saved.tags);
+    changes.check(CounterFields.isOpen, m.isOpen, saved.isOpen);
+  }
+
+  @override
+  void $copyFrom(
+    Counter row,
+    covariant _$CounterSaved saved,
+    covariant _$CounterSaved rowSaved,
+    Set<String>? names,
+  ) {
+    Counter m = this as Counter;
+    if (names == null || names.contains('title')) {
+      m.title = row.title;
+      saved.title = rowSaved.title;
+    }
+    if (names == null || names.contains('views')) {
+      m.views = row.views;
+      saved.views = rowSaved.views;
+    }
+    if (names == null || names.contains('tags')) {
+      m.tags = row.tags;
+      saved.tags = rowSaved.tags;
+    }
+    if (names == null || names.contains('is_open')) {
+      m.isOpen = row.isOpen;
+      saved.isOpen = rowSaved.isOpen;
+    }
+  }
+
+  @override
+  void writeJson(JsonWriter writer) {
+    Counter m = this as Counter;
+    writer.startObject();
+    writer.key('id');
+    if (m.id case ObjectId v) {
+      const ObjectIdCodec().writeJson(writer, v);
+    } else {
+      writer.string(null);
+    }
+    writer.key('title');
+    writer.string(m.title);
+    writer.key('views');
+    writer.integer(m.views);
+    writer.key('tags');
+    const ListCodec<String>(StringCodec()).writeJson(writer, m.tags);
+    writer.key('is_open');
+    writer.boolean(m.isOpen);
+    writer.endObject();
+  }
+}
+
+/// The values of a [Counter] in the database.
+final class _$CounterSaved extends SavedValues {
+  _$CounterSaved(this.title, this.views, this.tags, this.isOpen);
+
+  String title;
+  int views;
+  List<String> tags;
+  bool isOpen;
+}
+
+/// Reads and writes [Counter] as BSON.
+final class CounterCodec implements BsonCodec<Counter> {
+  const CounterCodec();
+
+  static final BsonFields _names = BsonFields(const <String>[
+    '_id',
+    'title',
+    'views',
+    'tags',
+    'is_open',
+  ]);
+
+  @override
+  Counter read(BsonReader reader) {
+    final BsonFields names = _names;
+    final Counter m = Counter();
+    while (true) {
+      switch (reader.nextField(names)) {
+        case 0:
+          if (!reader.isNull) m.id = reader.readObjectId();
+        case 1:
+          if (!reader.isNull) m.title = reader.readString();
+        case 2:
+          if (!reader.isNull) m.views = reader.readInt();
+        case 3:
+          if (!reader.isNull)
+            m.tags = const ListCodec<String>(StringCodec()).readValue(reader);
+        case 4:
+          if (!reader.isNull) m.isOpen = reader.readBool();
+
+        case BsonFields.end:
+          m.$markSaved();
+          return m;
+      }
+    }
+  }
+
+  @override
+  void write(BsonWriter writer, Counter value) {
+    if (value.id case ObjectId v) writer.writeObjectId('_id', v);
+    writer.writeString('title', value.title);
+    writer.writeInt('views', value.views);
+    const ListCodec<String>(StringCodec())
+        .writeValue(writer, 'tags', value.tags);
+    writer.writeBool('is_open', value.isOpen);
+  }
+}
+
+/// The fields of [Counter] for queries, changes and indexes.
+abstract final class CounterFields {
+  static const ModelField<Counter, ObjectId> id = ModelField<Counter, ObjectId>(
+    '_id',
+    const ObjectIdCodec(),
+  );
+  static const ModelField<Counter, String> title = ModelField<Counter, String>(
+    'title',
+    const StringCodec(),
+  );
+  static const ModelField<Counter, int> views = ModelField<Counter, int>(
+    'views',
+    const IntCodec(),
+  );
+  static const ModelField<Counter, List<String>> tags =
+      ModelField<Counter, List<String>>(
+        'tags',
+        const ListCodec<String>(StringCodec()),
+      );
+  static const ModelField<Counter, bool> isOpen = ModelField<Counter, bool>(
+    'is_open',
+    const BoolCodec(),
   );
 }

@@ -95,6 +95,11 @@ void main() {
     expect(deleted.single.id, note.id);
     expect(await Note().count(), 1);
 
+    int filled = await Post().whereNull(PostFields.views).update(<Change<Post>>[
+      PostFields.views.set(0),
+    ]);
+    expect(filled, 0);
+
     int taken = await post.where(PostFields.views, 0).update(<Change<Post>>[
       PostFields.views.set(1),
     ]);

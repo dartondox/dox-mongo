@@ -59,11 +59,16 @@ abstract final class FieldCode {
   }
 
   /// The type and the value of a field for the queries of [model]. [path] is a
-  /// literal.
-  static (String, String) path(StoredField field, String model, String path) {
+  /// literal. [more]: the last arguments.
+  static (String, String) path(
+    StoredField field,
+    String model,
+    String path, [
+    String more = '',
+  ]) {
     String? paths = field.type.paths;
-    if (paths != null) return ('$paths<$model>', '$paths<$model>($path)');
+    if (paths != null) return ('$paths<$model>', '$paths<$model>($path$more)');
     String type = 'ModelField<$model, ${field.type.code}>';
-    return (type, '$type($path, const ${field.type.codec})');
+    return (type, '$type($path, const ${field.type.codec}$more)');
   }
 }

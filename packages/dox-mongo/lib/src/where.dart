@@ -26,12 +26,8 @@ enum Op {
 /// become an operator of MongoDB.
 mixin Wheres<M, Q> {
   Q get _self;
-  _Clause get _where;
 
-  Q _add(_Condition condition, {required bool isOr}) {
-    _where.add(condition, isOr: isOr);
-    return _self;
-  }
+  Q _add(_Condition condition, {required bool isOr});
 
   /// [field] is [value]. For a list field: the whole list is the same.
   Q where<V>(ModelField<M, V> field, V value) => whereOp(field, Op.eq, value);
@@ -124,8 +120,13 @@ final class WhereGroup<M> with Wheres<M, WhereGroup<M>> {
   @override
   WhereGroup<M> get _self => this;
 
-  @override
   final _Clause _where = _Clause();
+
+  @override
+  WhereGroup<M> _add(_Condition condition, {required bool isOr}) {
+    _where.add(condition, isOr: isOr);
+    return this;
+  }
 }
 
 /// Writes its fields into the open document.

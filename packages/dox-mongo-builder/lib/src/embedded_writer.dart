@@ -60,6 +60,7 @@ final class ${name}Codec extends EmbeddedCodec<$name> {
 
 mixin _\$${name}Paths<M> {
   String get \$path;
+  bool get \$hasItems;
 
   ${fields.map(_path).join()}
 }
@@ -68,15 +69,19 @@ mixin _\$${name}Paths<M> {
 final class ${name}Fields<M>
     extends ModelFieldOf<M, $name, $name Function($name)>
     with _\$${name}Paths<M> {
-  const ${name}Fields(String path) : super(path, const ${name}Codec());
+  const ${name}Fields(String path, [bool isInList = false])
+    : super(path, const ${name}Codec(), isInList);
 }
 
 /// The fields of the items of a list of [$name] in the model [M].
 final class ${name}ListFields<M>
     extends ModelFieldOf<M, $list, $list Function($list)>
     with _\$${name}Paths<M> {
-  const ${name}ListFields(String path)
-    : super(path, const ListCodec<$name>(${name}Codec()));
+  const ${name}ListFields(String path, [bool isInList = false])
+    : super(path, const ListCodec<$name>(${name}Codec()), isInList);
+
+  @override
+  bool get \$hasItems => true;
 }
 
 ''';
@@ -92,6 +97,7 @@ final class ${name}ListFields<M>
       field,
       'M',
       "'\${\$path}.${end.substring(1)}",
+      r', $hasItems',
     );
     return '${path.$1} get ${field.name} => ${path.$2};\n';
   }

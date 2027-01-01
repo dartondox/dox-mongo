@@ -356,8 +356,13 @@ final class ClassReader {
     StringBuffer out = StringBuffer();
     Token token = clause.separator.next!;
     while (true) {
-      if (_isStaticName(token)) out.write('$name.');
+      bool isStatic = _isStaticName(token);
+      // '$max' must be '${Item.max}'
+      bool isBare = isStatic && token.previous?.lexeme == r'$';
+      if (isBare) out.write('{');
+      if (isStatic) out.write('$name.');
       out.write(token.lexeme);
+      if (isBare) out.write('}');
       if (token == clause.endToken) return '$out';
       Token next = token.next!;
       // a space in a text with ${} would change it

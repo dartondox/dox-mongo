@@ -12,10 +12,11 @@ final class Group<K, V> {
 /// The groups of `groupBy()`. Each method runs one query, and gives the groups
 /// in the order of their keys.
 final class GroupedQuery<M extends Model<M>, K> {
-  const GroupedQuery._(this._query, this._key);
+  const GroupedQuery._(this._query, this._path, this._codec);
 
   final QueryBuilder<M> _query;
-  final ReadField<M, K> _key;
+  final String _path;
+  final ValueCodec<K> _codec;
 
   /// How many documents each group has.
   Future<List<Group<K, int>>> count() =>
@@ -24,33 +25,32 @@ final class GroupedQuery<M extends Model<M>, K> {
   /// The sum of [field] in each group.
   Future<List<Group<K, V>>> sum<V extends num>(ReadField<M, V> field) =>
       _sum<V>(
-        _Accumulator(r'$sum', field.$path),
+        _Accumulator(r'$sum', QueryBuilder._pathOf(field)),
         field.$codec,
         (field.$codec is IntCodec ? 0 : 0.0) as V,
       );
 
   /// The average of [field] in each group. Null when no document has it.
   Future<List<Group<K, double?>>> avg<V extends num>(ReadField<M, V> field) =>
-      _groups<double>(r'$avg', field.$path, const DoubleCodec());
+      _groups<double>(
+        r'$avg',
+        QueryBuilder._pathOf(field),
+        const DoubleCodec(),
+      );
 
   /// The smallest value of [field] in each group. Null when no document has it.
   Future<List<Group<K, V?>>> min<V>(ReadField<M, V> field) =>
-      _groups<V>(r'$min', field.$path, field.$codec);
+      _groups<V>(r'$min', QueryBuilder._pathOf(field), field.$codec);
 
   /// The biggest value of [field] in each group. Null when no document has it.
   Future<List<Group<K, V?>>> max<V>(ReadField<M, V> field) =>
-      _groups<V>(r'$max', field.$path, field.$codec);
+      _groups<V>(r'$max', QueryBuilder._pathOf(field), field.$codec);
 
   Future<List<Group<K, V?>>> _groups<V>(
     String operator,
     String path,
     ValueCodec<V> codec,
-  ) => _query._groups<K, V>(
-    _key.$path,
-    _Accumulator(operator, path),
-    _key.$codec,
-    codec,
-  );
+  ) => _query._groups<K, V>(_path, _Accumulator(operator, path), _codec, codec);
 
   // a sum is never null
   Future<List<Group<K, V>>> _sum<V>(
@@ -59,9 +59,9 @@ final class GroupedQuery<M extends Model<M>, K> {
     V none,
   ) async => <Group<K, V>>[
     for (Group<K, V?> group in await _query._groups<K, V>(
-      _key.$path,
+      _path,
       accumulator,
-      _key.$codec,
+      _codec,
       codec,
     ))
       Group<K, V>(group.key, group.value ?? none),

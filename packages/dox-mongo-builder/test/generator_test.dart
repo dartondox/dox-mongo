@@ -139,6 +139,7 @@ class A {
     this.b = top,
     this.c = const <int>[max, A._min, top],
     this.d = '${max} of a  b',
+    this.e = '$max-x $top',
   });
   static const int max = 9;
   static const int _min = 0;
@@ -146,12 +147,14 @@ class A {
   final int b;
   final List<int> c;
   final String d;
+  final String e;
 }
 ''');
     expect(code, contains('v0 ?? A.max'));
     expect(code, contains('v1 ?? top'));
     expect(flat(code), contains('v2??const<int>[A.max,A._min,top]'));
     expect(code, contains(r"v3 ?? '${A.max} of a  b'"));
+    expect(code, contains(r"v4 ?? '${A.max}-x $top'"));
   });
 
   test('an embedded class that can not change has no copy()', () async {

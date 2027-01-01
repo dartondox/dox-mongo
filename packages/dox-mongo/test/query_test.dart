@@ -516,6 +516,28 @@ void main() {
     expect((await Note().find(live.id!))!.updatedAt, live.updatedAt);
   });
 
+  test('restore(), forceDelete() and paginate() do not change the '
+      'query', () async {
+    await Note().insertMany(<Note>[
+      for (int i = 0; i < 3; i++) Note()..rank = i,
+    ]);
+    await Note().where(NoteFields.rank, 0).delete();
+    QueryBuilder<Note> query = Note().whereNotNull(NoteFields.rank);
+    expect(
+      (await query.paginate(currentPage: 2, perPage: 1)).data,
+      hasLength(1),
+    );
+    expect(await query.get(), hasLength(2));
+    expect(await query.restore(), 1);
+    expect(await query.count(), 3);
+    await Note().where(NoteFields.rank, 0).delete();
+    expect(await query.count(), 2);
+    expect(await query.forceDelete(), 3);
+    await Note().insertMany(<Note>[Note()..rank = 1, Note()..rank = 2]);
+    await Note().where(NoteFields.rank, 1).delete();
+    expect(await query.count(), 1);
+  });
+
   test('forceDelete() of a query also removes what is deleted', () async {
     await Note().insertMany(<Note>[
       for (int i = 0; i < 4; i++) Note()..rank = i,
@@ -585,6 +607,64 @@ void main() {
         ),
         'Status.live=1',
       );
+    });
+
+    test('a field in the items of a list is a clear error', () {
+      Matcher error(String path) => throwsA(
+        isA<ArgumentError>().having(
+          (ArgumentError e) => '${e.message}',
+          'message',
+          allOf(contains('"$path"'), contains(r'aggregate() with a $unwind')),
+        ),
+      );
+      expect(
+        () => Post().sum(PostFields.comments.likes),
+        error('comments.likes'),
+      );
+      expect(
+        () => Post().avg(PostFields.comments.replies.likes),
+        error('comments.replies.likes'),
+      );
+      expect(
+        () => Post().min(PostFields.comments.likes),
+        error('comments.likes'),
+      );
+      expect(
+        () => Post().max(PostFields.comments.by.name),
+        error('comments.by.name'),
+      );
+      expect(
+        () => Post().groupBy(PostFields.comments.text),
+        error('comments.text'),
+      );
+      expect(
+        () => Post().groupBy(PostFields.title).sum(PostFields.comments.likes),
+        error('comments.likes'),
+      );
+    });
+
+    test('a list and an embedded document as a whole', () async {
+      expect((await Post().groupBy(PostFields.tags).count()).length, 3);
+      expect(await Post().max(PostFields.author.name), 'Su');
+    });
+
+    test('a model with no _id can not be saved', () async {
+      Post post = (await Post().limit(1).aggregate(<BsonDocument>[
+        BsonDocument()
+          ..setDocument(r'$project', BsonDocument()..setInt('_id', 0)),
+      ], const PostCodec())).single;
+      Matcher error = throwsA(
+        isA<StateError>().having(
+          (StateError e) => e.message,
+          'message',
+          contains('read with no _id'),
+        ),
+      );
+      post.title = 'new';
+      await expectLater(post.save(), error);
+      await expectLater(post.delete(), error);
+      post.id = ObjectId();
+      await expectLater(post.save(), error);
     });
 
     test('a pipeline, with each kind of rows', () async {

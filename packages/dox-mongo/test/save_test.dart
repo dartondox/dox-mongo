@@ -339,22 +339,42 @@ void main() {
     expect(notes.last.exists, isFalse);
   });
 
-  test('a field with a default that the document does not have', () async {
-    ObjectId id = ObjectId();
-    await Mongo.database()
-        .collection('posts')
-        .insertOne(BsonDocument()..setObjectId('_id', id));
-    Future<int> drafts() => Post()
-        .where(PostFields.id, id)
-        .where(PostFields.status, Status.draft)
-        .count();
-    Post post = (await Post().find(id))!;
-    expect(post.status, Status.draft);
-    expect(await drafts(), 0);
-    post.status = Status.draft;
-    await post.save();
-    expect(await drafts(), 1);
-    expect((await Post().find(id))!.isDirty(), isFalse);
+  group('a document without the fields that have a default', () {
+    late Counter counter;
+    late MongoCollection<BsonDocument> rows;
+    late BsonDocument byId;
+
+    setUp(() async {
+      ObjectId id = ObjectId();
+      rows = Mongo.database().collection('counter');
+      byId = BsonDocument()..setObjectId('_id', id);
+      await rows.insertOne(BsonDocument()..setObjectId('_id', id));
+      counter = (await Counter().find(id))!;
+    });
+
+    test('save() does not write over the changes of others', () async {
+      await Counter().where(CounterFields.id, counter.id!).update(
+        <Change<Counter>>[
+          CounterFields.views.increment(5),
+          CounterFields.tags.push('x'),
+          CounterFields.isOpen.set(false),
+        ],
+      );
+      counter.title = 'new';
+      await counter.save();
+      Counter read = (await Counter().find(counter.id!))!;
+      expect(read.title, 'new');
+      expect(read.views, 5);
+      expect(read.tags, <String>['x']);
+      expect(read.isOpen, isFalse);
+    });
+
+    test('find() and save() send nothing', () async {
+      expect(counter.views, 0);
+      expect(counter.isDirty(), isFalse);
+      await counter.save();
+      expect((await rows.findOne(byId))!.names, <String>['_id']);
+    });
   });
 
   test('save() of a document that is gone', () async {
@@ -406,7 +426,44 @@ void main() {
     expect((await Post().find(other.id!))!.title, 'other');
   });
 
-  test('conditions on a model count, for one call', () async {
+  test('a model has no conditions of its own', () async {
+    Post post = Post()..views = 1;
+    await post.save();
+    expect(await post.where(PostFields.views, 9).hasRows(), isFalse);
+    await expectLater(
+      post.where(PostFields.views, 9).update(<Change<Post>>[
+        PostFields.views.set(2),
+      ], upsert: true),
+      throwsArgumentError,
+    );
+    post
+      ..where(PostFields.views, 9)
+      ..orderBy(PostFields.views)
+      ..limit(0)
+      ..offset(5)
+      ..withTrash();
+    expect(await post.update(<Change<Post>>[PostFields.views.increment()]), 1);
+    expect(await post.count(), greaterThan(0));
+    expect(await post.delete(), 1);
+    expect(await Post().find(post.id!), isNull);
+  });
+
+  test('a query of a model keeps its conditions and connection', () async {
+    Post post = Post()..views = 1;
+    await post.save();
+    QueryBuilder<Post> query = post.where(PostFields.views, 1);
+    List<Change<Post>> change = <Change<Post>>[PostFields.views.increment()];
+    expect(await query.update(change), 1);
+    expect(await query.update(change), 0);
+    expect(post.views, 2);
+    await expectLater(post.limit(1).delete(), throwsStateError);
+    Note note = Note();
+    await note.save();
+    expect(await note.onlyTrashed().forceDelete(), 0);
+    expect(note.exists, isTrue);
+  });
+
+  test('conditions on a model count', () async {
     Post post = Post()
       ..title = 'a'
       ..views = 1;
@@ -416,7 +473,6 @@ void main() {
     expect(post.views, 1);
     expect(await post.where(PostFields.views, 1).update(change), 1);
     expect(post.views, 2);
-    // the old condition is gone
     expect(await post.update(change), 1);
 
     expect(await post.where(PostFields.views, 9).delete(), 0);

@@ -22,8 +22,13 @@ part 'where.dart';
 /// List<Post> posts = await Post().where(PostFields.title, 'Hello').get();
 /// ```
 ///
-/// A new object is a model and also a query. Use a new one for each query: the
-/// conditions stay in it.
+/// A new object is a model, and it also starts queries. `where()` and the others
+/// give a new query, so keep the result:
+///
+/// ```dart
+/// QueryBuilder<Post> query = Post().where(PostFields.status, Status.live);
+/// if (isPopular) query.whereOp(PostFields.views, Op.gt, 100);
+/// ```
 abstract class Model<M extends Model<M>> extends QueryBuilder<M>
     implements JsonWritable {
   /// The `_id` of the document. `save()` makes one when it is null.
@@ -57,8 +62,8 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
     Set<String>? names,
   );
 
-  /// For the generated code: a query read this object, with these [values].
-  void $markSaved(SavedValues values) => _saved = values.._id = id;
+  /// For the generated code: this object is as in the database.
+  void $markSaved() => _saved = _snapshot();
 
   SavedValues _snapshot() => $snapshot().._id = id;
 
@@ -117,7 +122,13 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
   /// The id for a command on this document. Null: this is a query.
   ObjectId? _checkId() {
     SavedValues? saved = _saved;
-    if (saved != null && saved._id != id) {
+    if (saved == null) return id;
+    if (saved._id == null) {
+      throw StateError(
+        'This model was read with no _id, so its document is not known',
+      );
+    }
+    if (saved._id != id) {
       throw StateError(
         'The id of a saved model can not change: it was ${saved._id}, and now '
         'it is $id',
@@ -197,21 +208,16 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
 
   // ---- this document ----
 
-  static _Filter _idFilter(ObjectId id, [_Condition? where]) =>
-      _Filter(<_Condition>[_IdCondition(id), ?where]);
+  /// A model has no conditions of its own: `where()` and the others start a
+  /// query, and this object stays as it is.
+  @override
+  QueryBuilder<M> get _self => _ModelQuery<M>(this);
 
-  /// The conditions of this object, for one call. The next call starts with
-  /// none: eg. `where(version, 3)` is wrong after the version changed.
-  _Clause? _takeWhere() {
-    _QueryState? state = _lazyState;
-    if (state == null || state.where.isEmpty) return null;
-    _Clause where = state.where;
-    state.where = _Clause();
-    return where;
-  }
+  static _Filter _idFilter(ObjectId id) =>
+      _Filter(<_Condition>[_IdCondition(id)]);
 
   /// With an [id], it deletes this document, and runs [onDeleting] and
-  /// [onDeleted]. Else it deletes what the conditions find, with no hooks.
+  /// [onDeleted]. Else it is an error: a query needs a condition.
   ///
   /// With an [id] and conditions, the document must also match these. Else
   /// nothing changes, [onDeleted] does not run, and the result is 0.
@@ -219,55 +225,21 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
   /// It gives how many documents it deleted. For a model with
   /// `softDelete: true`, it only sets `deleted_at`.
   @override
-  Future<int> delete() async {
-    ObjectId? id = _checkId();
-    return id == null
-        ? super.delete()
-        : _deleteThis(id, isForced: this is! SoftDeletes<M>);
-  }
+  Future<int> delete() => _self.delete();
 
   /// [delete] that also removes a document of a model with `softDelete: true`.
   @override
-  Future<int> forceDelete() async {
-    ObjectId? id = _checkId();
-    return id == null ? super.forceDelete() : _deleteThis(id, isForced: true);
-  }
+  Future<int> forceDelete() => _self.forceDelete();
 
-  Future<int> _deleteThis(ObjectId id, {required bool isForced}) async {
-    _Clause? where = _takeWhere();
-    _Filter filter = _idFilter(id, where);
-    try {
-      await onDeleting();
-    } on CancelModelEvent {
-      return 0;
-    }
-    int count;
-    if (isForced) {
-      count = (await _collection.deleteOne(filter)).deletedCount;
-    } else {
-      count = await _change(filter, _softDelete(_now()));
-    }
-    // the document can be there, with other values
-    if (count == 0 && where != null) return 0;
-    // so save() makes the document again
-    if (isForced) _saved = null;
-    await onDeleted();
-    return count;
-  }
-
-  /// With an [id], it brings back this document. Else all that the conditions
-  /// find. Only for a model with `softDelete: true`.
+  /// With an [id], it brings back this document. Only for a model with
+  /// `softDelete: true`.
   ///
   /// With an [id] and conditions, the document must also match these.
   @override
-  Future<int> restore() async {
-    ObjectId? id = _checkId();
-    if (id == null) return super.restore();
-    return _change(_idFilter(id, _takeWhere()), _restore());
-  }
+  Future<int> restore() => _self.restore();
 
   /// With an [id], it changes this document in the database, and the same
-  /// fields of this object. Else it changes what the conditions find.
+  /// fields of this object.
   ///
   /// With an [id] and conditions, the document must also match these. Else
   /// nothing changes, and the result is 0. Use it when another request can
@@ -281,26 +253,8 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
   ///
   /// It runs no hooks. See [QueryBuilder.update].
   @override
-  Future<int> update(List<Change<M>> changes, {bool upsert = false}) async {
-    ObjectId? id = _checkId();
-    if (id == null) return super.update(changes, upsert: upsert);
-    if (upsert) {
-      throw ArgumentError.value(upsert, 'upsert', 'Only for a query, not here');
-    }
-    return _change(_idFilter(id, _takeWhere()), _stamped(changes));
-  }
-
-  Future<int> _change(_Filter filter, UpdateChanges<M> changes) async {
-    if (changes.isEmpty) return 0;
-    M? row = await _collection.findOneAndUpdate(
-      filter,
-      changes,
-      returnNew: true,
-    );
-    if (row == null) return 0;
-    _take(row, changes.names);
-    return 1;
-  }
+  Future<int> update(List<Change<M>> changes, {bool upsert = false}) =>
+      _self.update(changes, upsert: upsert);
 
   void _take(M row, Set<String>? names) {
     SavedValues rowSaved = row._saved!;
@@ -423,7 +377,7 @@ final class ModelIndex<M extends Model<M>> {
   final QueryBuilder<M>? where;
 
   MongoIndex _toMongo() {
-    _Clause? where = this.where?._where;
+    _Clause? where = this.where?._state.where;
     return MongoIndex(
       IndexKey.documentOf(keys),
       name: name,

@@ -89,3 +89,19 @@ class Bag extends BagGenerator {
   @Field()
   List<BsonDocument>? items;
 }
+
+/// Each field has a default.
+@MongoModel(timestamps: false)
+class Counter extends CounterGenerator {
+  @Field()
+  String title = '';
+
+  @Field()
+  int views = 0;
+
+  @Field()
+  List<String> tags = <String>[];
+
+  @Field()
+  bool isOpen = true;
+}

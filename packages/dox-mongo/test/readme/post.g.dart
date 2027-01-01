@@ -20,7 +20,7 @@ abstract class PostGenerator extends Model<Post> {
   bool get $timestamps => true;
 
   @override
-  _$PostSaved $snapshot() {
+  SavedValues $snapshot() {
     Post m = this as Post;
     return _$PostSaved(
       m.title,
@@ -163,7 +163,6 @@ final class PostCodec implements BsonCodec<Post> {
   Post read(BsonReader reader) {
     final BsonFields names = _names;
     final Post m = Post();
-
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -185,9 +184,7 @@ final class PostCodec implements BsonCodec<Post> {
           if (!reader.isNull) m.updatedAt = reader.readDateTime();
 
         case BsonFields.end:
-          final _$PostSaved saved = m.$snapshot();
-
-          m.$markSaved(saved);
+          m.$markSaved();
           return m;
       }
     }
@@ -288,26 +285,31 @@ final class AuthorCodec extends EmbeddedCodec<Author> {
 
 mixin _$AuthorPaths<M> {
   String get $path;
+  bool get $hasItems;
 
   ModelField<M, String> get name =>
-      ModelField<M, String>('${$path}.name', const StringCodec());
+      ModelField<M, String>('${$path}.name', const StringCodec(), $hasItems);
   ModelField<M, String> get city =>
-      ModelField<M, String>('${$path}.city', const StringCodec());
+      ModelField<M, String>('${$path}.city', const StringCodec(), $hasItems);
 }
 
 /// The fields of a [Author] in the model [M].
 final class AuthorFields<M>
     extends ModelFieldOf<M, Author, Author Function(Author)>
     with _$AuthorPaths<M> {
-  const AuthorFields(String path) : super(path, const AuthorCodec());
+  const AuthorFields(String path, [bool isInList = false])
+    : super(path, const AuthorCodec(), isInList);
 }
 
 /// The fields of the items of a list of [Author] in the model [M].
 final class AuthorListFields<M>
     extends ModelFieldOf<M, List<Author>, List<Author> Function(List<Author>)>
     with _$AuthorPaths<M> {
-  const AuthorListFields(String path)
-    : super(path, const ListCodec<Author>(AuthorCodec()));
+  const AuthorListFields(String path, [bool isInList = false])
+    : super(path, const ListCodec<Author>(AuthorCodec()), isInList);
+
+  @override
+  bool get $hasItems => true;
 }
 
 /// Reads and writes [PostTitle] as BSON.
@@ -361,18 +363,20 @@ final class PostTitleCodec extends EmbeddedCodec<PostTitle> {
 
 mixin _$PostTitlePaths<M> {
   String get $path;
+  bool get $hasItems;
 
   ModelField<M, String> get title =>
-      ModelField<M, String>('${$path}.title', const StringCodec());
+      ModelField<M, String>('${$path}.title', const StringCodec(), $hasItems);
   ModelField<M, int> get views =>
-      ModelField<M, int>('${$path}.views', const IntCodec());
+      ModelField<M, int>('${$path}.views', const IntCodec(), $hasItems);
 }
 
 /// The fields of a [PostTitle] in the model [M].
 final class PostTitleFields<M>
     extends ModelFieldOf<M, PostTitle, PostTitle Function(PostTitle)>
     with _$PostTitlePaths<M> {
-  const PostTitleFields(String path) : super(path, const PostTitleCodec());
+  const PostTitleFields(String path, [bool isInList = false])
+    : super(path, const PostTitleCodec(), isInList);
 }
 
 /// The fields of the items of a list of [PostTitle] in the model [M].
@@ -384,8 +388,11 @@ final class PostTitleListFields<M>
           List<PostTitle> Function(List<PostTitle>)
         >
     with _$PostTitlePaths<M> {
-  const PostTitleListFields(String path)
-    : super(path, const ListCodec<PostTitle>(PostTitleCodec()));
+  const PostTitleListFields(String path, [bool isInList = false])
+    : super(path, const ListCodec<PostTitle>(PostTitleCodec()), isInList);
+
+  @override
+  bool get $hasItems => true;
 }
 
 /// The queries and `save()` of [Note].
@@ -400,7 +407,7 @@ abstract class NoteGenerator extends Model<Note> with SoftDeletes<Note> {
   bool get $timestamps => true;
 
   @override
-  _$NoteSaved $snapshot() {
+  SavedValues $snapshot() {
     Note m = this as Note;
     return _$NoteSaved(m.text, m.createdAt, m.updatedAt, m.deletedAt);
   }
@@ -488,7 +495,6 @@ final class NoteCodec implements BsonCodec<Note> {
   Note read(BsonReader reader) {
     final BsonFields names = _names;
     final Note m = Note();
-
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -503,9 +509,7 @@ final class NoteCodec implements BsonCodec<Note> {
           if (!reader.isNull) m.deletedAt = reader.readDateTime();
 
         case BsonFields.end:
-          final _$NoteSaved saved = m.$snapshot();
-
-          m.$markSaved(saved);
+          m.$markSaved();
           return m;
       }
     }
@@ -551,7 +555,7 @@ abstract class SessionGenerator extends Model<Session> {
   bool get $timestamps => true;
 
   @override
-  _$SessionSaved $snapshot() {
+  SavedValues $snapshot() {
     Session m = this as Session;
     return _$SessionSaved(m.lastSeen, m.createdAt, m.updatedAt);
   }
@@ -633,7 +637,6 @@ final class SessionCodec implements BsonCodec<Session> {
   Session read(BsonReader reader) {
     final BsonFields names = _names;
     final Session m = Session();
-
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -646,9 +649,7 @@ final class SessionCodec implements BsonCodec<Session> {
           if (!reader.isNull) m.updatedAt = reader.readDateTime();
 
         case BsonFields.end:
-          final _$SessionSaved saved = m.$snapshot();
-
-          m.$markSaved(saved);
+          m.$markSaved();
           return m;
       }
     }
