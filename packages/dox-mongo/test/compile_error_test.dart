@@ -49,7 +49,7 @@ void main() {
     ('PostFields.title.increment()', 'undefined_method'),
     ('PostFields.title.push(1)', 'undefined_method'),
     ('PostFields.tags.push(1)', 'argument_type_not_assignable'),
-    ('Post().sum(PostFields.title)', 'could_not_infer'),
+    ('Post().sum(PostFields.title)', 'argument_type_not_assignable'),
     (
       'ModelIndex<Post>(<IndexKey<Post>>[NoteFields.rank.asc()])',
       'list_element_type_not_assignable',

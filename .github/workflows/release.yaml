@@ -2,11 +2,12 @@ name: Release
 
 # A tag <package>-v<version>, eg. dox_mongo-v0.1.0, publishes that package to
 # pub.dev. The tag must be on main and match the pubspec.yaml of the package.
-# Release dox_mongo_driver first when dox_mongo needs its new version.
+# Release dox_mongo_driver first when dox_mongo needs its new version, and
+# dox_mongo before dox_mongo_builder.
 
 on:
   push:
-    tags: ['dox_mongo-v*', 'dox_mongo_driver-v*']
+    tags: ['dox_mongo-v*', 'dox_mongo_builder-v*', 'dox_mongo_driver-v*']
 
 permissions:
   contents: read

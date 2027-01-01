@@ -3,3 +3,10 @@
 ## Unreleased
 
 - First version.
+- Models with `@MongoModel`, embedded documents with `@Embedded`, and typed fields for queries.
+- Find, change, count and delete documents with a query builder. If a value has the wrong type, the code does not compile.
+- `save()` sends only the changed fields.
+- Pages with `paginate()`, large results with `cursor()`, and only some fields with `getAs()`.
+- Indexes in the model, and `createIndexes()` to make them.
+- Calculations with `sum`, `avg`, `min`, `max`, `groupBy` and `aggregate()`.
+- Soft deletes, and hooks for the changes of a model.

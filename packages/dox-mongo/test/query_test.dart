@@ -242,6 +242,23 @@ void main() {
     expect(await Post().where(PostFields.title, 'z').hasNoRows(), isTrue);
   });
 
+  test(
+    'an upsert of a soft delete model makes a document that is found',
+    () async {
+      List<Change<Note>> changes = <Change<Note>>[NoteFields.rank.set(1)];
+      for (int i = 0; i < 2; i++) {
+        await Note()
+            .where(NoteFields.text, 'upsert')
+            .update(changes, upsert: true);
+      }
+      Note note = await Note().where(NoteFields.text, 'upsert').firstOrFail();
+      expect(note.deletedAt, isNull);
+      expect(await note.delete(), 1);
+      expect(await Note().where(NoteFields.text, 'upsert').count(), 0);
+      await Note().withTrash().where(NoteFields.text, 'upsert').forceDelete();
+    },
+  );
+
   test('getAs() reads only some fields', () async {
     List<PostTitle> rows = await Post()
         .whereNotNull(PostFields.views)
