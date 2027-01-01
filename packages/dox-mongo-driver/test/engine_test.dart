@@ -417,6 +417,12 @@ void main() {
         );
       }
       await db.createCollection('w1', options: Doc('{"writeConcern":{"w":1}}'));
+      // the connection string has one too
+      MongoClient one = MongoClient.open(server.url('w=majority'));
+      await one
+          .database('engine')
+          .createCollection('w2', options: Doc('{"writeConcern":{"w":1}}'));
+      one.close();
     });
 
     test('data that BSON can not have', () async {

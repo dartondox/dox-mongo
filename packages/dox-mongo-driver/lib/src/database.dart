@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:dox_mongo_driver/bson.dart';
 import 'package:dox_mongo_driver/src/collection.dart';
 import 'package:dox_mongo_driver/src/cursor.dart';
@@ -67,25 +65,21 @@ final class MongoDatabase {
     return _runner.list(command, const _InfoReader());
   }
 
-  /// The fields in [out] from [start] on.
-  static BsonDocument _fieldsFrom(BsonWriter out, int start) {
-    BsonWriter copy = BsonWriter(256)..startDocument();
-    copy
-      ..bytes(Uint8List.sublistView(out.out, start, out.len))
-      ..end();
-    return BsonDocument.fromBytes(copy.toBytes());
-  }
-
   /// Makes the collection [name]. Only needed for one with [options], eg.
   /// `{capped: true, size: 4096}` or a `validator`.
   Future<void> createCollection(String name, {BsonWritable? options}) async {
-    ChangeCommand<void> command = ChangeCommand<void>();
+    BsonWriter copy = BsonWriter(256)..startDocument();
+    options?.writeFields(copy);
+    copy.end();
+    BsonDocument fields = BsonDocument.fromBytes(copy.toBytes());
+    Fields.checkConcern(fields);
+    // the one in [options] wins over that of the connection string
+    ChangeCommand<void> command = ChangeCommand<void>(
+      null,
+      fields['writeConcern'] == null ? Concern.write : Concern.none,
+    );
     _runner.start(command, 'create', name);
-    if (options != null) {
-      int start = command.message.len;
-      options.writeFields(command.message);
-      Fields.checkConcern(_fieldsFrom(command.message, start));
-    }
+    fields.writeFields(command.message);
     await _runner.change(command);
   }
 }

@@ -131,7 +131,8 @@ base mixin ChecksConcern<R> on FieldsCommand<R> {
 
 /// A command that changes something other than documents, eg. `drop`.
 base class ChangeCommand<R> extends FieldsCommand<R?> with ChecksConcern<R?> {
-  ChangeCommand([MongoCancelToken? token]) : super(Concern.write, token);
+  ChangeCommand([MongoCancelToken? token, Concern concern = Concern.write])
+    : super(concern, token);
 
   @override
   R? result;

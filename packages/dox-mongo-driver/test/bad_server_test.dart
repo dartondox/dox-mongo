@@ -477,6 +477,40 @@ void main() {
     await server.stop();
   });
 
+  test('a killCursors with no answer ends after 5 s', () async {
+    Completer<void> asked = Completer<void>();
+    Completer<void> ended = Completer<void>();
+    await withServer(
+      (FakePeer peer, FakeCommand command) {
+        if (command.name == 'find') {
+          return FakeMongo.reply(
+            command.id,
+            FakeMongo.batch(<BsonDocument>[BsonDocument()], cursor: 5),
+          );
+        }
+        if (command.name != 'killCursors') return null;
+        asked.complete();
+        peer.socket.done.whenComplete(ended.complete).ignore();
+        return const <int>[];
+      },
+      (FakeMongo _, MongoCollection<BsonDocument> rows) async {
+        await rows.find(BsonDocument()).first;
+        await asked.future;
+      },
+    );
+    // the client is closed, and its connection must end too
+    await ended.future.timeout(const Duration(seconds: 7));
+  });
+
+  test('a user with no password', () async {
+    String text = await withServer(
+      (FakePeer _, FakeCommand _) => null,
+      (FakeMongo _, MongoCollection<BsonDocument> rows) => find(rows),
+      user: 'bob',
+    );
+    expect(text, startsWith('MongoException: the login failed'));
+  });
+
   group('the first answer', () {
     Future<String> hello(List<int>? Function(FakePeer peer, int id) answer) =>
         withServer(

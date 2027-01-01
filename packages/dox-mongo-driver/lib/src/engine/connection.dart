@@ -80,7 +80,12 @@ final class MongoConnection extends PoolConnection {
   @override
   void secured() {
     state = PoolConnection.greeting;
-    _send(_handshake.hello());
+    try {
+      _send(_handshake.hello());
+    } on MongoException catch (e) {
+      // eg. a user with no password
+      throw Broken(e);
+    }
   }
 
   void _send(BsonWriter message) {
