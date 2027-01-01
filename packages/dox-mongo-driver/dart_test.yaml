@@ -1,0 +1,3 @@
+tags:
+  # needs the internet: dart test --exclude-tags network
+  network:
