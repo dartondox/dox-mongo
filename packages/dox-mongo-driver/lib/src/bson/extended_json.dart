@@ -243,7 +243,7 @@ final class _ExtendedJson {
   static final RegExp _subtype = RegExp(r'^[0-9a-fA-F]{1,2}$');
   static final RegExp _whole = RegExp(r'^-?[0-9]+$');
   static final RegExp _number = RegExp(
-    r'^-?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$',
+    r'^-?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$',
   );
   static final RegExp _rfc3339 = RegExp(
     r'^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?'

@@ -181,6 +181,10 @@ void main() {
       expect(BsonRegex('a', 'xusmli').options, 'ilmsux');
     });
 
+    test('the options of a regex go by code point', () {
+      expect(BsonRegex('a', '\u{1F600}\uFFFDi').options, 'i\uFFFD\u{1F600}');
+    });
+
     test('a value that BSON can not have', () {
       expect(() => BsonInt32(0x80000000), throwsFormatException);
       expect(() => BsonTimestamp(-1, 0), throwsFormatException);
@@ -404,6 +408,36 @@ void main() {
           throwsFormatException,
           reason: value.substring(0, 20),
         );
+      }
+    });
+
+    test('long texts that are nearly a number are refused fast', () {
+      String digits = '1' * 9990;
+      for (String text in <String>[
+        '${digits}x',
+        '.${digits}x',
+        '1.${digits}x',
+        '$digits.x',
+        '${digits}ex',
+        '1e${digits}x',
+        '2027-01-01T00:00:00.${digits}x',
+      ]) {
+        for (String key in <String>[
+          'numberInt',
+          'numberLong',
+          'numberDouble',
+          'numberDecimal',
+          'date',
+          'uuid',
+          'oid',
+        ]) {
+          Stopwatch watch = Stopwatch()..start();
+          expect(
+            () => BsonDocument.fromExtendedJson('{"a": {"\$$key": "$text"}}'),
+            throwsFormatException,
+          );
+          expect(watch.elapsedMilliseconds, lessThan(500), reason: key);
+        }
       }
     });
 

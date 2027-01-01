@@ -100,6 +100,7 @@ final class BsonWriter extends OutBuffer {
     len += 8;
   }
 
+  /// Half of a surrogate pair becomes U+FFFD.
   void writeString(String? name, String value) {
     _field(0x02, name, 0);
     _text(value);

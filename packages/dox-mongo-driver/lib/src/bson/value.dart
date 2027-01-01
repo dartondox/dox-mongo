@@ -186,7 +186,7 @@ final class BsonRegex extends BsonValue {
     if (options.length > 32) {
       throw const BsonException('A regex has 32 options at most');
     }
-    return (options.split('')..sort()).join();
+    return String.fromCharCodes(options.runes.toList()..sort());
   }
 
   final String pattern;

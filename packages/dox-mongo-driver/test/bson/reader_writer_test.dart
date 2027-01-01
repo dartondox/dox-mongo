@@ -81,6 +81,43 @@ bool _readAll(Uint8List bytes) {
   return good;
 }
 
+/// The fields that [bytes] has for a reader that skips each value, or that
+/// tries to [read] it and goes on after an error. Then the error, if [next]
+/// gives one: it must be the same one each time.
+List<String> _trace(Uint8List bytes, {required bool read}) {
+  List<String> trace = <String>[];
+  BsonReader reader;
+  try {
+    reader = BsonReader(bytes);
+  } on BsonException catch (error) {
+    return <String>[error.message];
+  }
+  while (true) {
+    try {
+      if (!reader.next()) return trace;
+    } on BsonException catch (error) {
+      trace.add(error.message);
+      for (int i = 0; i < 2; i++) {
+        expect(reader.next, _error(error.message));
+      }
+      return trace;
+    }
+    String name;
+    try {
+      name = reader.name;
+    } on BsonException {
+      name = 'not UTF-8';
+    }
+    trace.add('${reader.type.name} $name');
+    if (!read) continue;
+    try {
+      reader.readValue();
+    } on BsonException {
+      // the next round shows where the reader is
+    }
+  }
+}
+
 void main() {
   group('BsonWriter', () {
     test('can start with no room', () {
@@ -477,6 +514,77 @@ void main() {
       }
     });
 
+    test('a length that ends before a zero gives no false fields', () {
+      Uint8List bytes = Uint8List.fromList(<int>[
+        ...<int>[0, 0, 0, 0, 2, 0x61, 0, 3, 0, 0, 0, 0x78, 0x79, 0x7a],
+        ...<int>[8, 0x69, 0x73, 0x41, 0, 1, 0],
+      ]);
+      bytes[0] = bytes.length;
+      BsonReader reader = BsonReader(bytes)..next();
+      for (int i = 0; i < 3; i++) {
+        expect(reader.next, _error('"a" has a wrong length'));
+        expect(reader.readString, _error('"a" has a wrong length'));
+        expect(reader.readValue, _error('"a" has a wrong length'));
+      }
+    });
+
+    test('a wrong length inside of the document, for each type', () {
+      // no zeros near the end of a value, so a wrong end is easy to see
+      BsonDocument inner = BsonDocument()..setString('x', 'abcdefgh');
+      for ((BsonValue, int) spec in <(BsonValue, int)>[
+        // the value, and the bytes that its length does not count
+        (const BsonString('abcdefgh'), 4),
+        (const BsonCode('abcdefgh'), 4),
+        (const BsonSymbol('abcdefgh'), 4),
+        (BsonDbPointer('abcdefgh', ObjectId.parse('7' * 24)), 4),
+        (BsonCodeWithScope('abcdefgh', inner), 0),
+        (inner, 0),
+        (BsonArray(<BsonValue>[inner]), 0),
+      ]) {
+        Uint8List good = BsonDocument(<(String, BsonValue)>[
+          ('a', spec.$1),
+          ('b', BsonInt32(0x01010101)),
+          ('c', const BsonBool(true)),
+        ]).toBytes();
+        int right = ByteData.sublistView(good).getInt32(7, Endian.little);
+        for (int length = 0; length < good.length; length++) {
+          int last = 7 + spec.$2 + length - 1;
+          if (length == right || last < good.length && good[last] == 0) {
+            continue;
+          }
+          Uint8List bad = Uint8List.fromList(good);
+          ByteData.sublistView(bad).setInt32(7, length, Endian.little);
+          for (bool read in <bool>[true, false]) {
+            expect(
+              _trace(bad, read: read),
+              hasLength(2),
+              reason: '${spec.$1.type} $length $read',
+            );
+          }
+        }
+      }
+    });
+
+    test('a reader that skips and one that reads find the same fields', () {
+      Uint8List good = _big().toBytes();
+      expect(_trace(good, read: true), hasLength(_big().length));
+      for (int at = 4; at + 4 <= good.length; at++) {
+        for (int length = 0; length <= good.length; length++) {
+          Uint8List bad = Uint8List.fromList(good);
+          ByteData.sublistView(bad).setInt32(at, length, Endian.little);
+          List<String> skipped = _trace(bad, read: false);
+          List<String> read = _trace(bad, read: true);
+          if (skipped.join('|') != read.join('|')) {
+            fail('at $at, $length:\n$skipped\n$read');
+          }
+        }
+      }
+    });
+
+    test('a name to look for has no zero byte', () {
+      expect(() => BsonFields(<String>['a', 'b\u0000']), throwsArgumentError);
+    });
+
     test('the end of the range is a limit', () {
       Uint8List bytes = _big().toBytes();
       expect(
@@ -488,6 +596,8 @@ void main() {
         throwsFormatException,
       );
       expect(() => BsonReader(Uint8List(0)), throwsFormatException);
+      bytes.last = 1;
+      expect(() => BsonReader(bytes), _error('The document has a wrong'));
     });
 
     test('text that is not UTF-8', () {
