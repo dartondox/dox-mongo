@@ -1,14 +1,20 @@
 import 'package:dox_io/libc.dart' as c;
 import 'package:dox_mongo_driver/src/cursor.dart';
 import 'package:dox_mongo_driver/src/database.dart';
+import 'package:dox_mongo_driver/src/engine/cluster.dart';
 import 'package:dox_mongo_driver/src/engine/driver.dart';
 import 'package:dox_mongo_driver/src/engine/fields.dart';
-import 'package:dox_mongo_driver/src/engine/server.dart';
+import 'package:dox_mongo_driver/src/engine/session_state.dart';
 import 'package:dox_mongo_driver/src/engine/settings.dart';
 import 'package:dox_mongo_driver/src/mongo_exception.dart';
+import 'package:dox_mongo_driver/src/session.dart';
+import 'package:dox_mongo_driver/src/topology/topology_watch.dart';
+import 'package:dox_mongo_driver/src/url/concerns.dart';
+import 'package:dox_mongo_driver/src/url/mongo_host.dart';
 import 'package:dox_mongo_driver/src/url/mongo_settings.dart';
 
-/// A MongoDB server, with a pool of connections.
+/// A MongoDB server or a replica set, with a pool of connections to each
+/// server.
 ///
 /// ```dart
 /// MongoClient client = MongoClient.open('mongodb://localhost:27017');
@@ -19,25 +25,35 @@ import 'package:dox_mongo_driver/src/url/mongo_settings.dart';
 /// ```
 ///
 /// Connections open when they are needed. All isolates that open the same
-/// connection string share one pool: `maxPoolSize` is the limit of the process.
+/// connection string share the pools: `maxPoolSize` is the limit of the process
+/// for each server. One small connection more asks each server how it is, and
+/// two for a member of a replica set.
+///
+/// When the primary of a replica set goes away, the commands wait for the next
+/// one, for `serverSelectionTimeoutMS` at most.
 final class MongoClient {
   /// The client with the [handle] of a client of this isolate or another one.
   ///
-  /// It works also after the isolate that opened it ended without a [close].
+  /// It works also after the isolate that opened it ended without a [close],
+  /// when this isolate had it before.
   MongoClient.fromHandle(int handle)
-    : _server = MongoServer(handle),
+    : _cluster = Cluster.join(handle),
       defaultDatabase = null;
 
-  MongoClient._(this._server, this.defaultDatabase);
+  MongoClient._(this._cluster, this.defaultDatabase);
 
-  /// Opens the server of [url], eg.
+  /// Opens the servers of [url], eg.
   /// `mongodb://user:password@localhost:27017/blog?authSource=admin`. It does
-  /// not connect yet: the first command does.
+  /// not wait for them: the first command does.
+  ///
+  /// One server of a replica set is enough, as it knows the others. Name more
+  /// of them for a start while that one is away. `mongodb+srv://` gets the
+  /// servers from DNS. With `directConnection=true` it uses only this server.
   ///
   /// [requestTimeout] is the longest wait for one command: a free connection,
   /// the connect and the answer. Over it, the command fails with a
   /// `MongoTimeoutException`, and its connection closes. The next batch of a
-  /// cursor is a command of its own.
+  /// cursor is a command of its own, and so is a retry.
   ///
   /// The option `connectTimeoutMS` has no effect over 15 seconds: a connect
   /// never takes longer.
@@ -59,47 +75,98 @@ final class MongoClient {
       throw UnsupportedError('dox_mongo_driver: no sockets for this system');
     }
     MongoSettings settings = MongoSettings.fromUrl(url);
-    if (settings.needsLookup || settings.hosts.length > 1) {
-      throw const MongoException(
-        'only "mongodb://" with one server is supported for now',
-      );
-    }
     if (settings.writeConcern.nodes == 0) {
       throw const MongoException(Fields.noAnswer);
     }
-    MongoPoolSettings pool = MongoPoolSettings(
-      settings,
-      settings.hosts.single,
-      timeout: requestTimeout.inMicroseconds,
+    int timeout = requestTimeout.inMicroseconds;
+    // a wrong tlsCAFile is an error now, and the host does not matter
+    mongo.driver.check(
+      MongoPoolSettings(settings, const MongoHost(''), timeout: timeout),
     );
     MongoDriver.warn(settings.warnings);
-    return MongoClient._(MongoServer(mongo.open(pool)), settings.database);
+    return MongoClient._(
+      Cluster.open('${WatchKey(settings, timeout)}'),
+      settings.database,
+    );
   }
 
-  final MongoServer _server;
+  final Cluster _cluster;
 
   /// The database in the path of the connection string. Null when it has none,
   /// and after [MongoClient.fromHandle].
   final String? defaultDatabase;
 
-  /// The number of the pool. Send it to another isolate, and use it there with
-  /// [MongoClient.fromHandle].
-  int get handle => _server.handle;
+  /// The number of this client, for all its servers. Send it to another
+  /// isolate, and use it there with [MongoClient.fromHandle].
+  int get handle => _cluster.handle;
 
-  MongoDatabase database(String name) => MongoDatabase(_server, name);
+  MongoDatabase database(String name) => MongoDatabase(_cluster, name);
 
-  /// Gives back this open of the pool. Running commands finish, and a cursor
+  // ---- sessions ----
+
+  /// A session: commands that belong together. End it with
+  /// [MongoSession.end].
+  ///
+  /// [causalConsistency]: each command sees what the commands before it did,
+  /// also when it goes to another server. That needs the read and the write
+  /// concern `majority` to hold after the loss of a primary.
+  MongoSession startSession({bool causalConsistency = true}) => MongoSession(
+    SessionState(_cluster, isOfApp: true, isCausal: causalConsistency),
+  );
+
+  /// Runs [body] in a transaction: all its writes come into effect together, or
+  /// none of them. It needs a replica set.
+  ///
+  /// ```dart
+  /// await client.transaction((MongoSession session) async {
+  ///   await accounts.updateOne(from, take, session: session);
+  ///   await accounts.updateOne(to, give, session: session);
+  /// });
+  /// ```
+  ///
+  /// Give the session to each command, or it is not a part of the transaction.
+  /// An error of [body] aborts it, and comes out of this method.
+  ///
+  /// [body] can run more than once: eg. when another transaction changed the
+  /// same document, or when the primary went away. So it must change nothing
+  /// outside of the database. Let the errors of the commands go out of it, or
+  /// the driver does not see that it must run again. The driver tries for 120
+  /// seconds.
+  ///
+  /// For the other options see [MongoSession.startTransaction].
+  Future<R> transaction<R>(
+    Future<R> Function(MongoSession session) body, {
+    String? readConcernLevel,
+    WriteConcern? writeConcern,
+    Duration? maxCommitTime,
+  }) async {
+    SessionState state = SessionState(_cluster, isOfApp: true, isCausal: true);
+    MongoSession session = MongoSession(state);
+    try {
+      return await state.repeat<R>(
+        () => session.startTransaction(
+          readConcernLevel: readConcernLevel,
+          writeConcern: writeConcern,
+          maxCommitTime: maxCommitTime,
+        ),
+        () => body(session),
+      );
+    } finally {
+      state.end();
+    }
+  }
+
+  /// Gives back this open of the client. Running commands finish, and a cursor
   /// with more rows ends with an error. The connections close when the last
   /// client with the same settings closes.
   ///
   /// A cursor that waits for its next rows closes on the server when they come,
   /// if that takes less than 5 seconds.
   ///
-  /// Call it in the isolate that opened the client. In another isolate it
-  /// closes only the client there. A client of [MongoClient.fromHandle] in the
-  /// isolate that opened it also gives back an open.
+  /// It is only for this client. The clients of [MongoClient.fromHandle] close
+  /// too when all the ones of [MongoClient.open] are closed.
   void close() {
-    MongoCursor.closeAll(_server);
-    _server.close();
+    MongoCursor.closeAll(_cluster);
+    _cluster.close();
   }
 }

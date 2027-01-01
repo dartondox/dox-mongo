@@ -8,6 +8,7 @@ import 'package:dox_mongo_driver/src/engine/connection.dart';
 import 'package:dox_mongo_driver/src/engine/settings.dart';
 import 'package:dox_mongo_driver/src/exceptions.dart';
 import 'package:dox_mongo_driver/src/mongo_exception.dart';
+import 'package:dox_mongo_driver/src/topology/topology_watch.dart';
 
 /// All MongoDB work of this isolate.
 final Engine mongo = Engine(const MongoDriver());
@@ -24,6 +25,9 @@ final class MongoDriver extends PoolDriver {
 
   @override
   PoolSettings parse(String key) => MongoPoolSettings.parse(key);
+
+  @override
+  Watch watch(String key) => TopologyWatch(key);
 
   /// Throws a [MongoConnectionException] when TLS can not work, eg. for a bad
   /// `tlsCAFile`.
@@ -104,7 +108,7 @@ final class MongoDriver extends PoolDriver {
   );
 
   @override
-  MongoException hungUp() => const MongoConnectionException(
+  MongoException hungUp() => MongoConnectionException(
     'dox_mongo_driver: the server closed the connection',
   );
 

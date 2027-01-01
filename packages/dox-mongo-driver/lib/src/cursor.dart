@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:dox_mongo_driver/bson.dart';
+import 'package:dox_mongo_driver/src/engine/cluster.dart';
 import 'package:dox_mongo_driver/src/engine/command.dart';
 import 'package:dox_mongo_driver/src/engine/cursor_command.dart';
 import 'package:dox_mongo_driver/src/engine/server.dart';
+import 'package:dox_mongo_driver/src/engine/session_state.dart';
 import 'package:dox_mongo_driver/src/mongo_exception.dart';
 
 /// The rows of a `find` or an `aggregate`.
@@ -21,17 +23,25 @@ import 'package:dox_mongo_driver/src/mongo_exception.dart';
 /// [toList] is the fastest way to all rows.
 final class MongoCursor<T> extends Stream<T> {
   /// For the driver. [first]: the command that opens the cursor.
+  /// [session]: the one of the app.
   MongoCursor(
-    this._server,
+    this._cluster,
+    SessionState? session,
     this._first,
     this._codec, {
     this._batchSize = 0,
     this._limit = 0,
     this._comment,
     this._token,
-  });
+  }) : _session = session ?? SessionState(_cluster);
 
-  final MongoServer _server;
+  final Cluster _cluster;
+
+  /// All its commands must have the same one.
+  final SessionState _session;
+
+  /// Where it is open. Null until the first rows.
+  MongoServer? _server;
   final BsonCodec<T> _codec;
   final int _batchSize;
 
@@ -69,11 +79,11 @@ final class MongoCursor<T> extends Stream<T> {
   /// The cursors that are open on a server, for [closeAll].
   static final Set<MongoCursor<Object?>> _open = <MongoCursor<Object?>>{};
 
-  /// Closes the cursors of [server]: else the server keeps each one for 10
+  /// Closes the cursors of [cluster]: else the servers keep each one for 10
   /// minutes.
-  static void closeAll(MongoServer server) {
+  static void closeAll(Cluster cluster) {
     for (MongoCursor<Object?> cursor in _open.toList()) {
-      if (!identical(cursor._server, server)) continue;
+      if (!identical(cursor._cluster, cluster)) continue;
       // one that waits for rows gets them, see [_fetch]
       if (cursor._running != null) continue;
       cursor
@@ -86,9 +96,11 @@ final class MongoCursor<T> extends Stream<T> {
     CursorCommand<T>? first = _first;
     if (first != null) {
       _first = null;
-      return first;
+      return first..session = _session;
     }
-    CursorCommand<T> command = CursorCommand<T>(_codec, Concern.none, _token);
+    CursorCommand<T> command = CursorCommand<T>(_codec, Concern.none, _token)
+      ..session = _session
+      ..onlyAt = _server;
     _start(command, 'getMore', BsonInt64(_id));
     BsonWriter out = command.message..writeString('collection', _collection);
     int size = _batchSize;
@@ -112,11 +124,12 @@ final class MongoCursor<T> extends Stream<T> {
 
   /// The next rows. There are more when [_id] is not 0 after it.
   Future<List<T>> _fetch() async {
-    _server.enter();
+    _cluster.enter();
     try {
       CursorCommand<T> command = _running = _next();
       Stopwatch time = Stopwatch()..start();
-      Batch<T> batch = await _server.run(command);
+      Batch<T> batch = await _cluster.run(command);
+      _server = command.server;
       if (!batch.namespace.contains('.')) {
         throw const MongoException('the cursor has a bad namespace');
       }
@@ -135,18 +148,18 @@ final class MongoCursor<T> extends Stream<T> {
       }
       // the server can keep a cursor that is at its limit
       if (_limit != 0 && _count >= _limit) _kill();
-      if (_server.isClosed && _id != 0) {
+      if (_cluster.isClosed && _id != 0) {
         _isCut = true;
         _kill();
       }
-      _id == 0 ? _open.remove(this) : _open.add(this);
+      _id == 0 ? _ended() : _open.add(this);
       return rows;
     } on Object {
       _kill();
       rethrow;
     } finally {
       _running = null;
-      _server.exit();
+      _cluster.exit();
     }
   }
 
@@ -157,11 +170,13 @@ final class MongoCursor<T> extends Stream<T> {
   /// Closes the cursor on the server. Nobody waits for the answer: after an
   /// error the server closes it by itself, but later.
   void _kill() {
-    _open.remove(this);
     int id = _id;
+    _ended();
     if (id == 0) return;
     _id = 0;
-    DocumentCommand command = DocumentCommand(Concern.none, null);
+    DocumentCommand command = DocumentCommand(Concern.none, null)
+      ..hasSession = false
+      ..onlyAt = _server;
     _start(command, 'killCursors', BsonString(_collection));
     command.message
       ..startArray('cursors')
@@ -171,7 +186,13 @@ final class MongoCursor<T> extends Stream<T> {
       // without a connection, it waits for the other commands of the app
       if (command.conn != null) command.cancel();
     });
-    _server.runLast(command).whenComplete(limit.cancel).ignore();
+    _cluster.runLast(command).whenComplete(limit.cancel).ignore();
+  }
+
+  /// No more rows come from the server.
+  void _ended() {
+    _open.remove(this);
+    if (!_session.isOfApp) _session.end();
   }
 
   bool get _hasMore => _id != 0 || _isCut;

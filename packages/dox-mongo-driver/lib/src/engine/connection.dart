@@ -8,6 +8,7 @@ import 'package:dox_mongo_driver/src/engine/command.dart';
 import 'package:dox_mongo_driver/src/engine/driver.dart';
 import 'package:dox_mongo_driver/src/engine/handshake.dart';
 import 'package:dox_mongo_driver/src/engine/op_msg.dart';
+import 'package:dox_mongo_driver/src/engine/server.dart';
 import 'package:dox_mongo_driver/src/engine/settings.dart';
 import 'package:dox_mongo_driver/src/exceptions.dart';
 import 'package:dox_mongo_driver/src/mongo_exception.dart';
@@ -123,20 +124,28 @@ final class MongoConnection extends PoolConnection {
     }
   }
 
+  /// An error of the login says that the others can not log in either. Only the
+  /// connection knows that it was the login: see [MongoServer.loginFailed].
+  @override
+  bool clears(Object error) {
+    if (state == PoolConnection.greeting && _handshake.hasAnswer) {
+      MongoServer.loginFailed(pool, error, generation);
+    }
+    return false;
+  }
+
   // ---- commands ----
 
   @override
   void put(covariant Command<Object?> request, List<Object?> values) {
-    request.finish(_settings);
-    if (request.message.len > _limits.message) {
+    request.finish(_settings.mongo);
+    if (request.length > _limits.message) {
       throw MongoException(
-        'the command has ${request.message.len} bytes, and the server takes '
+        'the command has ${request.length} bytes, and the server takes '
         '${_limits.message}',
       );
     }
-    if (len == 0) return request.swap(this);
-    // the server answered before it read all of the last command
-    bytes(Uint8List.sublistView(request.message.out, 0, request.message.len));
+    request.giveTo(this);
   }
 
   /// MongoDB has no message for it: the server stops a read when the connection

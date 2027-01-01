@@ -1,83 +1,99 @@
-import 'dart:async';
-
 import 'package:dox_io/pool.dart';
+import 'package:dox_mongo_driver/src/engine/cluster.dart';
 import 'package:dox_mongo_driver/src/engine/command.dart';
 import 'package:dox_mongo_driver/src/engine/connection.dart';
 import 'package:dox_mongo_driver/src/engine/driver.dart';
 import 'package:dox_mongo_driver/src/engine/handshake.dart';
-import 'package:dox_mongo_driver/src/mongo_exception.dart';
+import 'package:dox_mongo_driver/src/engine/settings.dart';
+import 'package:dox_mongo_driver/src/topology/server_error.dart';
+import 'package:dox_mongo_driver/src/topology/server_state.dart';
+import 'package:dox_mongo_driver/src/url/mongo_host.dart';
 
-/// The one server of a client: its pool.
-///
-/// Another isolate makes its own one from the [handle].
-// For replica sets: a client gets many of these, and picks one for each
-// command. A cursor keeps the one that it started on.
+/// One server of a [Cluster] in this isolate, with its pool of connections.
 final class MongoServer {
-  MongoServer(this.handle);
-
-  /// The pool, for all isolates.
-  final int handle;
-
-  /// The app closed it. Only [runLast] works then.
-  bool isClosed = false;
-
-  /// The pool is given back.
-  bool _isGone = false;
-
-  /// The cursors that wait for rows now, see [enter].
-  int _fetches = 0;
-
-  Timer? _limit;
-
-  /// The longest time from [close] until the pool is given back.
-  static const Duration _closeLimit = Duration(seconds: 5);
-
-  Pool get _pool => mongo.find(handle);
-
-  ServerLimits get limits => MongoConnection.limitsOf(_pool);
-
-  /// Runs [command]. All commands come through here, so this is the place for
-  /// the retries of a replica set. What a server needs in a command is in
-  /// [Command.finish].
-  Future<R> run<R>(Command<R> command) {
-    if (!isClosed) return runLast(command);
-    command.refuse(_closed);
-    return command.done.future;
+  MongoServer(this._cluster, this._settings, ServerState state) {
+    this.state = state;
   }
 
-  static const MongoException _closed = MongoException('the client is closed');
+  final Cluster _cluster;
+  final MongoPoolSettings _settings;
 
-  /// Like [run]. It works also after [close], while a cursor waits for rows: to
-  /// close that cursor.
-  Future<R> runLast<R>(Command<R> command) {
-    if (_isGone) {
-      command.refuse(_closed);
-    } else if (command.isCancelled) {
-      command.refuse(mongo.driver.cancelled());
-    } else {
-      mongo.query(command.pool = _pool, command, const <Object?>[], 0);
+  /// What is known of it now.
+  ServerState get state => _state;
+  late ServerState _state;
+  set state(ServerState state) {
+    _state = state;
+    if (state.kind != ServerKind.unknown) isMember = state.kind.isMember;
+  }
+
+  /// It is in a replica set, or was there when we last saw it.
+  bool isMember = false;
+
+  MongoHost get host => _settings.server;
+
+  /// The commands that wait or run here. Of two servers, the one with fewer
+  /// gets the next command.
+  int commands = 0;
+
+  // ponytail: the open of an isolate that ended with no close stays, so the
+  // pool lives until the process ends. Its free connections close with
+  // maxIdleTimeMS.
+  Pool? _pool;
+  int _handle = 0;
+  bool _isClosed = false;
+
+  /// Who uses each pool, for [loginFailed].
+  static final Expando<Set<MongoServer>> _users = Expando<Set<MongoServer>>();
+
+  Pool _open() {
+    Pool? pool = _pool;
+    if (pool != null) return pool;
+    _handle = mongo.open(_settings);
+    pool = _pool = mongo.find(_handle);
+    (_users[pool] ??= <MongoServer>{}).add(this);
+    return pool;
+  }
+
+  ServerLimits get limits {
+    Pool? pool = _pool;
+    return pool == null ? ServerLimits.usual : MongoConnection.limitsOf(pool);
+  }
+
+  /// Sends [command]. Its end comes to [Cluster.answered] or [Cluster.failed].
+  void run(Command<Object?> command) {
+    command.server = this;
+    commands++;
+    try {
+      if (_isClosed) {
+        throw mongo.driver.error('the server $host left the replica set');
+      }
+      mongo.query(command.pool = _open(), command, const <Object?>[], 0);
+    } on Object catch (e, stack) {
+      _cluster.failed(command, e, stack);
     }
-    return command.done.future;
   }
 
-  /// A cursor waits for rows. The pool stays until [exit], so that the cursor
-  /// can close on the server.
-  void enter() => _fetches++;
-
-  void exit() {
-    if (--_fetches == 0 && isClosed) _leave();
-  }
-
+  /// The running commands end. The pool closes with its last user.
   void close() {
-    if (isClosed) return;
-    isClosed = true;
-    _fetches == 0 ? _leave() : _limit = Timer(_closeLimit, _leave);
+    _isClosed = true;
+    Pool? pool = _pool;
+    if (pool == null) return;
+    _users[pool]?.remove(this);
+    mongo.close(_handle, pool);
   }
 
-  void _leave() {
-    if (_isGone) return;
-    _isGone = true;
-    _limit?.cancel();
-    mongo.close(handle, _pool);
+  /// The errors that came from a login, see [loginFailed].
+  static final Expando<bool> _ofLogin = Expando<bool>();
+
+  static bool isOfLogin(Object error) => _ofLogin[error] ?? false;
+
+  /// A login on a connection of [pool] failed. [generation]: of it.
+  static void loginFailed(Pool pool, Object error, int generation) {
+    _ofLogin[error] = true;
+    for (MongoServer server in _users[pool] ?? const <MongoServer>{}) {
+      server._cluster.report(
+        ServerError.network(server.host, '$error', generation),
+      );
+    }
   }
 }

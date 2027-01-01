@@ -8,7 +8,7 @@ class MongoServerException extends MongoException {
     super.message, {
     this.code = 0,
     this.codeName,
-    this.labels = const <String>[],
+    super.labels,
   });
 
   /// The number of the error, eg. 11000 for a duplicate key. 0: the server
@@ -18,14 +18,19 @@ class MongoServerException extends MongoException {
   /// The name of the [code], eg. `DuplicateKey`. Not all errors have one.
   final String? codeName;
 
-  /// What the server says about a retry, eg. `RetryableWriteError`.
-  final List<String> labels;
-
   /// A document with the same value is there already, and an index is unique.
   bool get isDuplicateKey => _isDuplicateKey(code);
 
   static bool _isDuplicateKey(int code) =>
       code == 11000 || code == 11001 || code == 12582;
+
+  @override
+  MongoException relabeled(List<String> labels) => MongoServerException(
+    message,
+    code: code,
+    codeName: codeName,
+    labels: labels,
+  );
 
   @override
   String toString() {
@@ -77,6 +82,15 @@ final class MongoWriteException extends MongoServerException {
   }
 
   @override
+  MongoException relabeled(List<String> labels) => MongoWriteException(
+    errors: errors,
+    concernError: concernError,
+    result: result,
+    document: document,
+    labels: labels,
+  );
+
+  @override
   String toString() {
     String more = errors.length > 1 ? ', and ${errors.length - 1} more' : '';
     return 'MongoWriteException: $message (code $code)$more';
@@ -103,6 +117,8 @@ final class MongoBulkException extends MongoException {
          'the writes ended after a part of them: '
          // the text of another error can have values of the app
          '${cause is MongoException ? cause.message : cause.runtimeType}',
+         // a transaction looks at them
+         labels: cause is MongoException ? cause.labels : const <String>[],
        );
 
   /// Why it ended, eg. a [MongoTimeoutException] or a
@@ -117,6 +133,16 @@ final class MongoBulkException extends MongoException {
 
   /// See [MongoWriteException.concernError].
   final MongoWriteConcernError? concernError;
+
+  @override
+  MongoException relabeled(List<String> labels) => MongoBulkException(
+    cause: cause is MongoException
+        ? (cause as MongoException).relabeled(labels)
+        : cause,
+    result: result,
+    errors: errors,
+    concernError: concernError,
+  );
 
   @override
   String toString() => 'MongoBulkException: $message';
@@ -164,19 +190,32 @@ final class MongoWriteConcernError {
   String toString() => 'MongoWriteConcernError: $message (code $code)';
 }
 
-/// No connection: the server is not there, TLS did not work, or the
-/// connection broke. A write that was on its way can be done or not.
+/// No connection: the server is not there, TLS did not work, the connection
+/// broke, or no server could take the command in `serverSelectionTimeoutMS`. A
+/// write that was on its way can be done or not.
 final class MongoConnectionException extends MongoException {
-  const MongoConnectionException(super.message);
+  const MongoConnectionException(super.message, {super.labels});
+
+  @override
+  MongoException relabeled(List<String> labels) =>
+      MongoConnectionException(message, labels: labels);
 
   @override
   String toString() => 'MongoConnectionException: $message';
 }
 
-/// No answer within the `requestTimeout` of the client. A write can be done or
-/// not.
+/// No answer within the `requestTimeout` of the client, or a transaction that
+/// did not work in its time. A write can be done or not.
 final class MongoTimeoutException extends MongoException {
-  const MongoTimeoutException(super.message);
+  const MongoTimeoutException(super.message, {super.labels, this.cause});
+
+  /// The last error of a transaction that was tried again until its time was
+  /// over. Null for all others.
+  final Object? cause;
+
+  @override
+  MongoException relabeled(List<String> labels) =>
+      MongoTimeoutException(message, labels: labels, cause: cause);
 
   @override
   String toString() => 'MongoTimeoutException: $message';
@@ -185,7 +224,12 @@ final class MongoTimeoutException extends MongoException {
 /// The app stopped the command with a `MongoCancelToken`. A write can be done
 /// or not.
 final class MongoCancelledException extends MongoException {
-  const MongoCancelledException() : super('the command was cancelled');
+  const MongoCancelledException({super.labels})
+    : super('the command was cancelled');
+
+  @override
+  MongoException relabeled(List<String> labels) =>
+      MongoCancelledException(labels: labels);
 
   @override
   String toString() => 'MongoCancelledException: $message';

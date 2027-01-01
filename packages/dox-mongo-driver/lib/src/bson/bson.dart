@@ -34,6 +34,19 @@ const int _maxDepth = 250;
 class BsonException extends FormatException implements MongoException {
   const BsonException(super.message);
 
+  /// None: bad data stays bad.
+  @override
+  List<String> get labels => const <String>[];
+
+  @override
+  bool hasLabel(String label) => false;
+
+  @override
+  MongoException withLabel(String label) => this;
+
+  @override
+  MongoException relabeled(List<String> labels) => this;
+
   @override
   String toString() => 'BsonException: $message';
 }

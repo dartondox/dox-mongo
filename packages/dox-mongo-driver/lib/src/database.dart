@@ -5,12 +5,13 @@ import 'package:dox_mongo_driver/src/engine/command.dart';
 import 'package:dox_mongo_driver/src/engine/cursor_command.dart';
 import 'package:dox_mongo_driver/src/engine/fields.dart';
 import 'package:dox_mongo_driver/src/engine/runner.dart';
-import 'package:dox_mongo_driver/src/engine/server.dart';
+import 'package:dox_mongo_driver/src/session.dart';
+import 'package:dox_mongo_driver/src/engine/cluster.dart';
 
-/// One database of a server. MongoDB makes it with its first collection.
+/// One database. MongoDB makes it with its first collection.
 final class MongoDatabase {
   /// For the driver. An app has `MongoClient.database`.
-  MongoDatabase(MongoServer server, this.name) : _runner = Runner(server, name);
+  MongoDatabase(Cluster cluster, this.name) : _runner = Runner(cluster, name);
 
   final Runner _runner;
   final String name;
@@ -27,14 +28,15 @@ final class MongoDatabase {
   Future<BsonDocument> runCommand(
     BsonDocument command, {
     MongoCancelToken? cancelToken,
+    MongoSession? session,
   }) async {
     if (command.isEmpty) {
       throw ArgumentError('The first field of a command is its name');
     }
     Fields.checkConcern(command);
-    return _runner.run(
-      DocumentCommand(Concern.none, cancelToken)..copy(name, command),
-    );
+    return _runner
+        .of(session)
+        .run(DocumentCommand(Concern.none, cancelToken)..copy(name, command));
   }
 
   /// Runs the stages of [pipeline] on no collection. Its first stage makes the
@@ -43,17 +45,21 @@ final class MongoDatabase {
     List<BsonWritable> pipeline, {
     Duration? maxTime,
     MongoCancelToken? cancelToken,
-  }) => _runner.aggregate<BsonDocument>(
-    BsonInt32(1),
-    const BsonDocumentCodec(),
-    pipeline,
-    maxTime: maxTime,
-    cancelToken: cancelToken,
-  );
+    MongoSession? session,
+  }) => _runner
+      .of(session)
+      .aggregate<BsonDocument>(
+        BsonInt32(1),
+        const BsonDocumentCodec(),
+        pipeline,
+        maxTime: maxTime,
+        cancelToken: cancelToken,
+      );
 
   /// The collections and views. [filter]: eg. `{name: 'posts'}`.
   Future<List<MongoCollectionInfo>> listCollections({
     BsonWritable? filter,
+    MongoSession? session,
   }) async {
     CursorCommand<MongoCollectionInfo> command =
         CursorCommand<MongoCollectionInfo>(
@@ -62,12 +68,16 @@ final class MongoDatabase {
           null,
         )..start(name, 'listCollections', BsonInt32(1));
     Fields.optionalDocument(command.message, 'filter', filter);
-    return _runner.list(command, const _InfoReader());
+    return _runner.of(session).list(command, const _InfoReader());
   }
 
   /// Makes the collection [name]. Only needed for one with [options], eg.
   /// `{capped: true, size: 4096}` or a `validator`.
-  Future<void> createCollection(String name, {BsonWritable? options}) async {
+  Future<void> createCollection(
+    String name, {
+    BsonWritable? options,
+    MongoSession? session,
+  }) async {
     BsonWriter copy = BsonWriter(256)..startDocument();
     options?.writeFields(copy);
     copy.end();
@@ -80,7 +90,7 @@ final class MongoDatabase {
     );
     _runner.start(command, 'create', name);
     fields.writeFields(command.message);
-    await _runner.change(command);
+    await _runner.of(session).change(command);
   }
 }
 

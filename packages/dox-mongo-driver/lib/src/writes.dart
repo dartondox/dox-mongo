@@ -20,6 +20,10 @@ sealed class MongoWrite<T> {
   /// For the driver: the command that it goes into.
   WriteKind get kind;
 
+  /// For the driver: it can change more than one document. The server can not
+  /// see then if it was done already, so the driver never sends it again.
+  bool get isMany => false;
+
   /// For the driver: writes the item of the command, a whole document.
   void writeTo(BsonWriter out, BsonCodec<T> codec);
 }
@@ -133,6 +137,9 @@ final class UpdateMany<T> extends _Update<T> {
   final List<BsonWritable>? arrayFilters;
 
   @override
+  bool get isMany => true;
+
+  @override
   void writeTo(BsonWriter out, BsonCodec<T> codec) => _write(
     out,
     update.writeFields,
@@ -173,6 +180,9 @@ final class DeleteOne<T> extends _Delete<T> {
 /// Deletes all documents that the [filter] finds.
 final class DeleteMany<T> extends _Delete<T> {
   const DeleteMany(super.filter, {super.hint, super.collation});
+
+  @override
+  bool get isMany => true;
 
   @override
   void writeTo(BsonWriter out, BsonCodec<T> codec) => _write(out, 0);

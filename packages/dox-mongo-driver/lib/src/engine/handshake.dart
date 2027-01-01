@@ -62,7 +62,8 @@ final class Handshake {
   /// 7.0, see `wireversion-featurelist` of the specs.
   static const int _oldestVersion = 21;
 
-  static const int _commandNotFound = 59;
+  /// Of a server that does not know `hello`: only those before 4.4.2.
+  static const int commandNotFound = 59;
 
   // ---- hello ----
 
@@ -137,7 +138,11 @@ final class Handshake {
     return client;
   }
 
+  /// The server answered to `hello`: what comes now is the login.
+  bool hasAnswer = false;
+
   BsonWriter? _readHello(BsonDocument answer) {
+    hasAnswer = true;
     int newest = answer.getIntOrNull('maxWireVersion') ?? 0;
     if (newest < _oldestVersion) throw _tooOld;
     if (answer.getStringOrNull('msg') == 'isdbgrid') {
@@ -255,8 +260,7 @@ final class Handshake {
 
   /// The server refused a message of the handshake.
   MongoException refused(MongoServerException error) {
-    // only servers before 4.4.2 do not know it
-    if (error.code == _commandNotFound) return _tooOld;
+    if (error.code == commandNotFound) return _tooOld;
     return MongoServerException(
       'the login failed: ${error.message}',
       code: error.code,

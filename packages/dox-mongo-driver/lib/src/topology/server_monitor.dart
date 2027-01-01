@@ -311,6 +311,10 @@ final class ServerMonitor {
     } on MongoException catch (e) {
       _connection?.close();
       _connection = null;
+      if (e is MongoServerException && e.code == Handshake.commandNotFound) {
+        // the version 0 says that it is too old
+        return ServerState.fromHello(host, BsonDocument());
+      }
       return ServerState.unknown(host, error: e.message);
     }
   }

@@ -100,7 +100,7 @@ final class Bulk<T> {
   /// The command with the writes from [at] on.
   WriteCommand _next(int at) {
     WriteKind kind = _writes[_placeOf(at)].kind;
-    WriteCommand command = WriteCommand(kind, _runner.server.limits, _token);
+    WriteCommand command = WriteCommand(kind, _runner.cluster.limits, _token);
     for (int i = at; i < _writes.length; i++) {
       MongoWrite<T> write = _writes[_placeOf(i)];
       if (write.kind != kind || !command.add<T>(write, _codec)) break;

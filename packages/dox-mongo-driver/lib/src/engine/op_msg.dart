@@ -1,7 +1,7 @@
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:dox_io/pool.dart' show Broken;
+import 'package:dox_io/pool.dart' show Broken, OutBuffer;
 import 'package:dox_mongo_driver/bson.dart';
 import 'package:dox_mongo_driver/src/exceptions.dart';
 
@@ -64,15 +64,16 @@ abstract final class OpMsg {
   /// The flag of an answer: another one comes, and nobody asks for it.
   static const int _moreComes = 2;
 
-  /// Writes the head of the whole message. Gives its id.
-  static int finish(BsonWriter out, {int flags = 0}) {
+  /// Writes the head of the message from [start] to the end of [out]. Gives its
+  /// id.
+  static int finish(OutBuffer out, {int start = 0, int flags = 0}) {
     int id = _lastId = (_lastId + 1) & 0x7fffffff;
     out.outData
-      ..setInt32(0, out.len, Endian.little)
-      ..setInt32(4, id, Endian.little)
-      ..setInt32(8, 0, Endian.little)
-      ..setInt32(12, _opCode, Endian.little)
-      ..setUint32(16, flags, Endian.little);
+      ..setInt32(start, out.len - start, Endian.little)
+      ..setInt32(start + 4, id, Endian.little)
+      ..setInt32(start + 8, 0, Endian.little)
+      ..setInt32(start + 12, _opCode, Endian.little)
+      ..setUint32(start + 16, flags, Endian.little);
     return id;
   }
 

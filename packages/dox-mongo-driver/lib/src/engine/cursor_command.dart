@@ -50,6 +50,13 @@ final class CursorCommand<T> extends FieldsCommand<Batch<T>>
   Batch<T> get result => _batch!;
 
   @override
+  void reset() {
+    super.reset();
+    _batch = null;
+    _skips = false;
+  }
+
+  @override
   void read(Uint8List b, ByteData d, int at, int end) {
     try {
       super.read(b, d, at, end);
@@ -110,6 +117,12 @@ base mixin ChecksConcern<R> on FieldsCommand<R> {
   MongoWriteConcernError? _concernError;
 
   @override
+  void reset() {
+    super.reset();
+    _concernError = null;
+  }
+
+  @override
   void read(Uint8List b, ByteData d, int at, int end) {
     super.read(b, d, at, end);
     if (_concernError == null) return;
@@ -149,7 +162,9 @@ abstract base class RowReader<T> implements BsonCodec<T> {
 
 /// `findAndModify`: the one document, or null.
 final class ValueCommand<T> extends ChangeCommand<T> {
-  ValueCommand(this._codec, super.token);
+  ValueCommand(this._codec, super.token) {
+    retry = Retry.write;
+  }
 
   final BsonCodec<T> _codec;
 
@@ -183,7 +198,9 @@ final class ValueCommand<T> extends ChangeCommand<T> {
 
 /// `count`.
 final class CountCommand extends FieldsCommand<int> {
-  CountCommand(MongoCancelToken? token) : super(Concern.read, token);
+  CountCommand(MongoCancelToken? token) : super(Concern.read, token) {
+    retry = Retry.read;
+  }
 
   int? _count;
 
@@ -204,7 +221,9 @@ final class CountCommand extends FieldsCommand<int> {
 
 /// `distinct`.
 final class DistinctCommand extends FieldsCommand<List<BsonValue>> {
-  DistinctCommand(MongoCancelToken? token) : super(Concern.read, token);
+  DistinctCommand(MongoCancelToken? token) : super(Concern.read, token) {
+    retry = Retry.read;
+  }
 
   List<BsonValue>? _values;
 

@@ -5,6 +5,7 @@ import 'package:dox_mongo_driver/dox_mongo_driver.dart';
 import 'package:test/test.dart';
 
 import 'fake_server.dart';
+import 'mongo_server.dart' show until;
 
 typedef Answer = List<int>? Function(FakePeer peer, FakeCommand command);
 
@@ -19,12 +20,14 @@ Future<T> withServer<T>(
   String user = '',
   String options = '',
   Duration timeout = const Duration(seconds: 20),
+  Answer? monitor,
 }) async {
-  FakeMongo server = FakeMongo(answer);
+  FakeMongo server = FakeMongo(answer, answerMonitor: monitor);
   await server.start();
   MongoClient client = MongoClient.open(
     'mongodb://$user${user.isEmpty ? '' : '@'}127.0.0.1:${server.port}/'
-    '?maxPoolSize=1$options',
+    // a retry would hide the error
+    '?maxPoolSize=1&retryReads=false&retryWrites=false$options',
     requestTimeout: timeout,
   );
   try {
@@ -186,18 +189,23 @@ void main() {
 
     test('with wrong bytes at any place', () async {
       Damage damage = Damage(1);
-      await withServer(
+      FakeMongo server = FakeMongo(
         (FakePeer peer, FakeCommand command) => command.name == 'find'
             ? damage.hurt(FakeMongo.reply(command.id, good))
             : null,
-        (FakeMongo _, MongoCollection<BsonDocument> rows) async {
-          for (int i = 0; i < 1500; i++) {
-            await find(rows);
-          }
-        },
-        // a wrong length can wait for more
-        timeout: const Duration(milliseconds: 20),
       );
+      await server.start();
+      for (int i = 0; i < 1500; i++) {
+        // a new one: after an error, a client waits for the next check
+        MongoClient client = MongoClient.open(
+          'mongodb://127.0.0.1:${server.port}/?retryReads=false&appName=$i',
+          // a wrong length can wait for more
+          requestTimeout: const Duration(milliseconds: 20),
+        );
+        await find(client.database('a').collection('b'));
+        client.close();
+      }
+      await server.stop();
     });
 
     test('that comes two times', () async {
@@ -486,14 +494,9 @@ void main() {
     );
     await Future<void>.delayed(const Duration(milliseconds: 200));
     client.close();
-    await Future<void>.delayed(const Duration(milliseconds: 5200));
-    MongoClient next = MongoClient.open(
-      url,
-      requestTimeout: const Duration(seconds: 7),
-    );
-    expect(next.handle, isNot(client.handle));
-    next.close();
+    expect(server.open, greaterThan(0));
     await work;
+    await until(() async => server.open == 0);
     await server.stop();
   });
 
