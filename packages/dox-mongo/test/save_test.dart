@@ -546,6 +546,44 @@ void main() {
     expect(hooked.events, <String>['deleting']);
   });
 
+  test('a hook of a new model with queries', () async {
+    List<String?> names = <String?>[];
+    for (int i = 0; i < 4; i++) {
+      Hooked model = Hooked()
+        ..name = 'slug'
+        ..hasNumber = true;
+      expect(await model.save(), isTrue);
+      names.add(model.name);
+    }
+    expect(names, <String>['slug', 'slug-1', 'slug-2', 'slug-3']);
+
+    Hooked taken = Hooked()
+      ..name = 'slug'
+      ..isUnique = true;
+    expect(await taken.save(), isFalse);
+    expect(taken.exists, isFalse);
+    // it is not the document that the hook found
+    expect(await taken.delete(), 0);
+    taken.name = 'slug-1';
+    expect(await taken.save(), isFalse);
+    expect(await Hooked().where(HookedFields.name, 'slug').count(), 1);
+    taken.name = 'free';
+    expect(await taken.save(), isTrue);
+    expect(await Hooked().find(taken.id!), isNotNull);
+  });
+
+  test('the "where" of an index with more than conditions', () async {
+    for (QueryBuilder<Hooked> where in <QueryBuilder<Hooked>>[
+      Hooked().where(HookedFields.name, 'a').limit(1),
+      Hooked().orderBy(HookedFields.name),
+    ]) {
+      await expectLater(
+        () async => _IndexedHooked(where).createIndexes(),
+        throwsArgumentError,
+      );
+    }
+  });
+
   test('hooks', () async {
     Hooked model = Hooked()..name = ' a ';
     await model.save();
@@ -615,4 +653,16 @@ const Author post0 = Author(name: 'Su');
 abstract final class Update {
   static BsonDocument set(String name, BsonValue value) =>
       BsonDocument()..setDocument(r'$set', BsonDocument()..set(name, value));
+}
+
+final class _IndexedHooked extends Hooked {
+  _IndexedHooked(this._where);
+  final QueryBuilder<Hooked> _where;
+
+  @override
+  List<ModelIndex<Hooked>> get indexes => <ModelIndex<Hooked>>[
+    ModelIndex<Hooked>(<IndexKey<Hooked>>[
+      HookedFields.name.asc(),
+    ], where: _where),
+  ];
 }

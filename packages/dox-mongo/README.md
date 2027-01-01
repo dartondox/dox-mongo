@@ -39,7 +39,7 @@ class MongoProvider extends DoxProvider {
 }
 ```
 
-To use a second database, call `Mongo.open()` again with a different `name`. Then use `Post().withConnection('name')`.
+To use a second database, call `Mongo.open()` again with a different `name`. Then use `Post().withConnection('name')`. The connection stays on the object: after `post.withConnection('name')`, a `save()` of `post` goes to that database too.
 
 ## Write a model
 
@@ -170,6 +170,8 @@ List<Post> found = await query.get();
 
 A model with an `id` is one document. There, `where()` gives a new query and does not change the model. An `update()` or a `delete()` of that query is only for the document of the model. A `get()` or a `count()` is for the full collection.
 
+A `save()` gives a new model its `id`. Then the conditions from before are gone. Make a new `Post()` for the next query.
+
 ### Group conditions
 
 ```dart
@@ -203,7 +205,7 @@ await for (Post post in Post().cursor()) {
 
 ### Read only some fields
 
-Write an `@Embedded()` class with the fields that you need. The server sends only those fields.
+Write an `@Embedded()` class with the fields that you need. The server sends only those fields. For the id of the document, write `@Field(name: '_id')` on an `ObjectId` field.
 
 ```dart
 @Embedded()

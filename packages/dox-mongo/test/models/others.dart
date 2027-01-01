@@ -50,6 +50,12 @@ class Hooked extends HookedGenerator {
 
   final List<String> events = <String>[];
 
+  /// A name that is taken stops the save.
+  bool isUnique = false;
+
+  /// A name that is taken gets a number.
+  bool hasNumber = false;
+
   @override
   void onSaving() {
     events.add('saving');
@@ -60,6 +66,14 @@ class Hooked extends HookedGenerator {
   Future<void> onCreating() async {
     events.add('creating');
     name = name?.trim();
+    if (isUnique && await where(HookedFields.name, name!).hasRows()) {
+      throw const CancelModelEvent();
+    }
+    if (!hasNumber) return;
+    String base = name!;
+    for (int i = 1; await where(HookedFields.name, name!).hasRows(); i++) {
+      name = '$base-$i';
+    }
   }
 
   @override

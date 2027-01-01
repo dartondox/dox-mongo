@@ -72,6 +72,9 @@ abstract class QueryBuilder<M extends Model<M>>
   /// Post post = Post()..withConnection('archive');
   /// await post.save();
   /// ```
+  ///
+  /// It stays on a model, also on one that was read: its next `save()` goes to
+  /// this connection. To only look there, use a new `Post()`.
   QueryBuilder<M> withConnection(String name) {
     _state.connection = name;
     return this;

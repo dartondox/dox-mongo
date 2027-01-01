@@ -208,6 +208,15 @@ void main() {
       }
     });
 
+    test('the name of a codec of dox_mongo', () async {
+      for (String name in <String>['Document', 'String', 'Bson']) {
+        expect(
+          await generateOne('@Embedded()\nclass $name { int? a; }'),
+          contains('can not be called $name: dox_mongo has a ${name}Codec'),
+        );
+      }
+    });
+
     test('a late field', () async {
       for (String body in <String>['late int a;', 'A(this.a); late int a;']) {
         expect(

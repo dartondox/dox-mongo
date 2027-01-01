@@ -244,8 +244,23 @@ final class ClassReader {
 
   // ---- embedded ----
 
+  /// An error when `dox_mongo` has a codec with the name of the generated one.
+  Future<void> _checkCodecName() async {
+    LibraryElement library = await _buildStep.resolver.libraryFor(
+      AssetId('dox_mongo', 'lib/dox_mongo.dart'),
+    );
+    if (library.exportNamespace.get2('${name}Codec') == null) return;
+    throw ModelError(
+      'The @Embedded() class can not be called $name: dox_mongo has a '
+      '${name}Codec too.',
+      hint: 'Use another name, for example "My$name".',
+      element: element,
+    );
+  }
+
   Future<List<StoredField>> readEmbedded() async {
     _checkClass('@Embedded()');
+    await _checkCodecName();
     List<StoredField> fields = <StoredField>[];
     for (FieldElement field in Annotations.embeddedFields(element)) {
       String name = field.displayName;

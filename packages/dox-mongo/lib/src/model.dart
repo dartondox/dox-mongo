@@ -32,12 +32,14 @@ part 'where.dart';
 /// ```
 ///
 /// An object with an [id] is one document. There, `where()` and the others give
-/// a new query each time, and leave nothing in the object.
+/// a new query each time, and leave nothing in the object. Only
+/// `withConnection()` stays: the next `save()` uses it too.
 abstract class Model<M extends Model<M>> extends QueryBuilder<M>
     implements JsonWritable {
   ObjectId? _id;
 
-  /// The `_id` of the document. `save()` makes one when it is null.
+  /// The `_id` of the document. `save()` makes one when it is null, before the
+  /// hooks. So it says nothing about the database, see [exists].
   ObjectId? get id => _id;
 
   /// With an id, the object is one document and no query any more: conditions
@@ -96,6 +98,8 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
   /// gone: a lost write must not look like a good one.
   Future<bool> save() async {
     bool isNew = !exists;
+    // now it is a document: a query in a hook adds nothing to the object
+    id ??= ObjectId();
     try {
       await onSaving();
       await (isNew ? onCreating() : onUpdating());
@@ -401,7 +405,15 @@ final class ModelIndex<M extends Model<M>> {
   final QueryBuilder<M>? where;
 
   MongoIndex _toMongo() {
-    _Clause? where = this.where?._state.where;
+    _QueryState? query = this.where?._state;
+    if (query != null &&
+        (query.order != null ||
+            query.limit != null ||
+            query.offset != 0 ||
+            query.trash != _Trash.without)) {
+      throw ArgumentError('The "where" of an index can have only conditions');
+    }
+    _Clause? where = query?.where;
     return MongoIndex(
       IndexKey.documentOf(keys),
       name: name,
