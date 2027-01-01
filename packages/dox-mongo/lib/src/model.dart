@@ -22,17 +22,30 @@ part 'where.dart';
 /// List<Post> posts = await Post().where(PostFields.title, 'Hello').get();
 /// ```
 ///
-/// A new object is a model, and it also starts queries. `where()` and the others
-/// give a new query, so keep the result:
+/// A new object is a model and also one query. `where()` and the others add to
+/// that query, and give it back:
 ///
 /// ```dart
-/// QueryBuilder<Post> query = Post().where(PostFields.status, Status.live);
+/// Post query = Post();
 /// if (isPopular) query.whereOp(PostFields.views, Op.gt, 100);
+/// List<Post> posts = await query.get();
 /// ```
+///
+/// An object with an [id] is one document. There, `where()` and the others give
+/// a new query each time, and leave nothing in the object.
 abstract class Model<M extends Model<M>> extends QueryBuilder<M>
     implements JsonWritable {
+  ObjectId? _id;
+
   /// The `_id` of the document. `save()` makes one when it is null.
-  ObjectId? id;
+  ObjectId? get id => _id;
+
+  /// With an id, the object is one document and no query any more: conditions
+  /// from before must not count for it.
+  set id(ObjectId? value) {
+    _id = value;
+    if (value != null && _lazyState != null) _dropQuery();
+  }
 
   /// Set by the first `save()`.
   DateTime? createdAt;
@@ -208,16 +221,23 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
 
   // ---- this document ----
 
-  /// A model has no conditions of its own: `where()` and the others start a
-  /// query, and this object stays as it is.
+  /// A new object is a query. One that was read or has an [id] is a document.
+  bool get _isQuery => _id == null && _saved == null;
+
   @override
-  QueryBuilder<M> get _self => _ModelQuery<M>(this);
+  QueryBuilder<M> get _self => _isQuery ? this : _ModelQuery<M>(this);
+
+  void _dropQuery() {
+    String connection = _connection;
+    _lazyState = null;
+    _useConnection(connection);
+  }
 
   static _Filter _idFilter(ObjectId id) =>
       _Filter(<_Condition>[_IdCondition(id)]);
 
   /// With an [id], it deletes this document, and runs [onDeleting] and
-  /// [onDeleted]. Else it is an error: a query needs a condition.
+  /// [onDeleted]. Else it deletes what the conditions find, with no hooks.
   ///
   /// With an [id] and conditions, the document must also match these. Else
   /// nothing changes, [onDeleted] does not run, and the result is 0.
@@ -225,21 +245,24 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
   /// It gives how many documents it deleted. For a model with
   /// `softDelete: true`, it only sets `deleted_at`.
   @override
-  Future<int> delete() => _self.delete();
+  Future<int> delete() =>
+      _isQuery ? super.delete() : _ModelQuery<M>(this).delete();
 
   /// [delete] that also removes a document of a model with `softDelete: true`.
   @override
-  Future<int> forceDelete() => _self.forceDelete();
+  Future<int> forceDelete() =>
+      _isQuery ? super.forceDelete() : _ModelQuery<M>(this).forceDelete();
 
-  /// With an [id], it brings back this document. Only for a model with
-  /// `softDelete: true`.
+  /// With an [id], it brings back this document. Else all that the conditions
+  /// find. Only for a model with `softDelete: true`.
   ///
   /// With an [id] and conditions, the document must also match these.
   @override
-  Future<int> restore() => _self.restore();
+  Future<int> restore() =>
+      _isQuery ? super.restore() : _ModelQuery<M>(this).restore();
 
   /// With an [id], it changes this document in the database, and the same
-  /// fields of this object.
+  /// fields of this object. Else it changes what the conditions find.
   ///
   /// With an [id] and conditions, the document must also match these. Else
   /// nothing changes, and the result is 0. Use it when another request can
@@ -253,8 +276,9 @@ abstract class Model<M extends Model<M>> extends QueryBuilder<M>
   ///
   /// It runs no hooks. See [QueryBuilder.update].
   @override
-  Future<int> update(List<Change<M>> changes, {bool upsert = false}) =>
-      _self.update(changes, upsert: upsert);
+  Future<int> update(List<Change<M>> changes, {bool upsert = false}) => _isQuery
+      ? super.update(changes, upsert: upsert)
+      : _ModelQuery<M>(this).update(changes, upsert: upsert);
 
   void _take(M row, Set<String>? names) {
     SavedValues rowSaved = row._saved!;

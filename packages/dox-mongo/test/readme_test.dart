@@ -35,6 +35,12 @@ void main() {
         .get();
     expect(posts.single.id, post.id);
 
+    String? title = post.title;
+    Post query = Post();
+    if (title != null) query.where(PostFields.title, title);
+    List<Post> found = await query.get();
+    expect(found.single.id, post.id);
+
     List<Post> either = await Post().whereNotNull(PostFields.author).whereGroup(
       (WhereGroup<Post> group) {
         group

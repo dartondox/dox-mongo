@@ -140,8 +140,6 @@ Post? first = await Post().where(PostFields.title, 'Hello').getFirst();
 Post().where(PostFields.title, 5); // compile error
 ```
 
-`where()` on a model starts a new query. If you add conditions in steps, keep the result of the first call in a variable.
-
 Each condition also has a form with `or`, for example `orWhere`.
 
 | Method | Finds |
@@ -159,6 +157,18 @@ The type must be the same as in the model. For a `double` field, write `1.0` and
 Two conditions on a list of embedded documents can match two different items of the list.
 
 A value is always data. Thus the input of a request cannot change the query. This is not true for `whereRaw`: do not put a document from a request in it.
+
+### Add conditions in steps
+
+A new `Post()` is one query. Each call adds to it.
+
+```dart
+Post query = Post();
+if (title != null) query.where(PostFields.title, title);
+List<Post> found = await query.get();
+```
+
+A model with an `id` is one document. There, `where()` gives a new query and does not change the model. An `update()` or a `delete()` of that query is only for the document of the model. A `get()` or a `count()` is for the full collection.
 
 ### Group conditions
 

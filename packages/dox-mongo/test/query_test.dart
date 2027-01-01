@@ -228,6 +228,94 @@ void main() {
     expect(count, lessThan(4));
   });
 
+  group('a query in steps is the same as a chained one', () {
+    test('where', () async {
+      Post query = Post();
+      query.where(PostFields.status, Status.live);
+      QueryBuilder<Post> chained() =>
+          Post().where(PostFields.status, Status.live);
+      expect(await query.count(), 2);
+      expect(await chained().count(), 2);
+      expect(await query.get(), hasLength(2));
+      expect((await query.getFirst())!.status, Status.live);
+      expect(await query.cursor().length, 2);
+      expect(await query.getAs(const PostTitleCodec()), hasLength(2));
+      expect(await query.hasRows(), isTrue);
+      expect(await query.sum(PostFields.views), 5);
+      expect(await query.min(PostFields.views), 2);
+      expect((await query.groupBy(PostFields.status).count()).single.value, 2);
+      expect(
+        await query.aggregate(<BsonDocument>[], const BsonDocumentCodec()),
+        hasLength(2),
+      );
+      Post draft = (await Post().where(PostFields.title, 'a').getFirst())!;
+      expect(await query.find(draft.id!), isNull);
+      Pagination<Post> page = await query.paginate(currentPage: 1, perPage: 1);
+      expect(page.total, 2);
+      query.where(PostFields.title, 'b');
+      expect(await titles(query), 'b');
+      expect(await titles(chained().where(PostFields.title, 'b')), 'b');
+    });
+
+    test('the other conditions', () async {
+      Post query = Post();
+      query.whereIn(PostFields.title, <String>['a', 'b']);
+      query.whereGroup((WhereGroup<Post> group) {
+        group.where(PostFields.views, 2);
+      });
+      query.orWhere(PostFields.title, 'd');
+      query.orWhereNull(PostFields.author);
+      expect(await titles(query), 'bd');
+    });
+
+    test('orderBy, limit and offset', () async {
+      Post query = Post();
+      query.orderBy(PostFields.title, 'desc');
+      query.limit(2);
+      query.offset(1);
+      List<Post> chained = await Post()
+          .orderBy(PostFields.title, 'desc')
+          .limit(2)
+          .offset(1)
+          .get();
+      for (List<Post> rows in <List<Post>>[await query.get(), chained]) {
+        expect(rows.map((Post post) => post.title), <String>['c', 'b']);
+      }
+      expect((await query.getFirst())!.title, 'c');
+      await expectLater(query.delete(), throwsStateError);
+    });
+
+    test('withTrash and onlyTrashed', () async {
+      await Note().insertMany(<Note>[
+        for (int i = 0; i < 3; i++) Note()..rank = i,
+      ]);
+      await Note().where(NoteFields.rank, 0).delete();
+      Note all = Note();
+      all.withTrash();
+      expect(await all.get(), hasLength(3));
+      expect(await all.count(), 3);
+      Note deleted = Note();
+      deleted.onlyTrashed();
+      deleted.whereNotNull(NoteFields.rank);
+      expect(await deleted.count(), 1);
+      expect(await deleted.restore(), 1);
+      expect(await Note().count(), 3);
+    });
+
+    test('update and delete', () async {
+      Post query = Post();
+      query.where(PostFields.status, Status.live);
+      expect(await query.update(<Change<Post>>[PostFields.views.set(7)]), 2);
+      expect(await Post().where(PostFields.views, 7).count(), 2);
+      expect(await query.delete(), 2);
+      expect(await titles(Post()), 'ad');
+      query = Post();
+      query.where(PostFields.title, 'a');
+      expect(await query.forceDelete(), 1);
+      expect(await titles(Post()), 'd');
+    });
+  });
+
   test('getFirst, find and the others for one', () async {
     Post first = (await Post().orderByDesc(PostFields.title).getFirst())!;
     expect(first.title, 'd');

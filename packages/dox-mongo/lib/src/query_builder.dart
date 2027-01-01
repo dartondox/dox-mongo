@@ -498,11 +498,11 @@ abstract class QueryBuilder<M extends Model<M>>
   }
 }
 
-/// The query that `where()` and the others of a model start.
+/// The query that `where()` and the others of a model with an id start.
 ///
-/// When the model has an id, `update()`, `delete()`, `forceDelete()` and
-/// `restore()` are for its document, and the object changes too. All reads are
-/// for the whole collection, as in dox_orm.
+/// `update()`, `delete()`, `forceDelete()` and `restore()` are for the document
+/// of the model, and the object changes too. All reads are for the whole
+/// collection, as in dox_orm.
 final class _ModelQuery<M extends Model<M>> extends QueryBuilder<M> {
   _ModelQuery(this._model) {
     _useConnection(_model._connection);
@@ -522,6 +522,12 @@ final class _ModelQuery<M extends Model<M>> extends QueryBuilder<M> {
   @override
   bool get _isSoft => _model._isSoft;
 
+  /// Never null: with no id, the write would be for all that the conditions
+  /// find.
+  ObjectId get _id =>
+      _model._checkId() ??
+      (throw StateError('The model of this query has no id any more'));
+
   /// The document of the model, when it matches the conditions.
   List<_Condition> get _conditions {
     _QueryState? state = _lazyState;
@@ -534,8 +540,7 @@ final class _ModelQuery<M extends Model<M>> extends QueryBuilder<M> {
 
   @override
   Future<int> update(List<Change<M>> changes, {bool upsert = false}) async {
-    ObjectId? id = _model._checkId();
-    if (id == null) return super.update(changes, upsert: upsert);
+    ObjectId id = _id;
     if (upsert) {
       throw ArgumentError.value(upsert, 'upsert', 'Only for a query, not here');
     }
@@ -545,23 +550,16 @@ final class _ModelQuery<M extends Model<M>> extends QueryBuilder<M> {
 
   @override
   Future<int> restore() async {
-    ObjectId? id = _model._checkId();
-    if (id == null) return super.restore();
+    ObjectId id = _id;
     _checkWrite('restore', hasId: true);
     return _change(id, _restore());
   }
 
   @override
-  Future<int> delete() async {
-    ObjectId? id = _model._checkId();
-    return id == null ? super.delete() : _deleteThis(id, isForced: !_isSoft);
-  }
+  Future<int> delete() async => _deleteThis(_id, isForced: !_isSoft);
 
   @override
-  Future<int> forceDelete() async {
-    ObjectId? id = _model._checkId();
-    return id == null ? super.forceDelete() : _deleteThis(id, isForced: true);
-  }
+  Future<int> forceDelete() async => _deleteThis(_id, isForced: true);
 
   Future<int> _deleteThis(ObjectId id, {required bool isForced}) async {
     _checkWrite('delete', hasId: true);

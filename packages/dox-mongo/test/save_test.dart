@@ -426,7 +426,45 @@ void main() {
     expect((await Post().find(other.id!))!.title, 'other');
   });
 
-  test('a model has no conditions of its own', () async {
+  test('a saved model is no query any more', () async {
+    Post other = Post()..title = 'the only other';
+    await other.save();
+    for (bool isMany in <bool>[false, true]) {
+      Post post = Post();
+      post
+        ..where(PostFields.title, 'the only other')
+        ..limit(1);
+      expect((await post.getFirst())!.id, other.id);
+      post.title = 'mine';
+      await (isMany ? Post().insertMany(<Post>[post]) : post.save());
+      expect(await post.count(), greaterThan(1));
+      post.title = 'new';
+      await post.save();
+      expect((await Post().find(post.id!))!.title, 'new');
+      expect(await post.delete(), 1);
+      expect(await Post().find(post.id!), isNull);
+      expect(await Post().find(other.id!), isNotNull);
+    }
+    // the id of the app too
+    Post byId = Post()..where(PostFields.title, 'the only other');
+    byId.id = ObjectId();
+    expect(await byId.delete(), 0);
+    expect(await Post().find(other.id!), isNotNull);
+  });
+
+  test('a query of a model that has no id any more changes nothing', () async {
+    Post post = Post()..title = 'gone';
+    await post.save();
+    Post other = Post()..title = 'gone';
+    await other.save();
+    QueryBuilder<Post> query = post.where(PostFields.title, 'gone');
+    await post.delete();
+    post.id = null;
+    await expectLater(query.delete(), throwsStateError);
+    expect(await Post().find(other.id!), isNotNull);
+  });
+
+  test('a saved model has no conditions of its own', () async {
     Post post = Post()..views = 1;
     await post.save();
     expect(await post.where(PostFields.views, 9).hasRows(), isFalse);
