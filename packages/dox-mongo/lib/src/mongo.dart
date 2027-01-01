@@ -74,7 +74,11 @@ abstract final class Mongo {
         'The MongoDB connection "$name" is not open: call Mongo.open() first',
       ));
 
-  /// Closes all connections of this isolate. Running queries finish.
+  /// Closes all connections of this isolate.
+  ///
+  /// A command that runs now finishes. But `get()` and `cursor()` read a big
+  /// result with more than one command: one that needs another command ends
+  /// with a [MongoException], and never with only a part of the rows.
   static void close() {
     for ((MongoClient, MongoDatabase) open in _open.values) {
       open.$1.close();

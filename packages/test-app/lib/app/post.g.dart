@@ -401,7 +401,7 @@ abstract class PostGenerator extends Model<Post> {
   bool get $timestamps => true;
 
   @override
-  SavedValues $snapshot() {
+  _$PostSaved $snapshot() {
     Post m = this as Post;
     return _$PostSaved(
       m.title,
@@ -538,6 +538,7 @@ final class PostCodec implements BsonCodec<Post> {
   Post read(BsonReader reader) {
     final BsonFields names = _names;
     final Post m = Post();
+
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -559,7 +560,9 @@ final class PostCodec implements BsonCodec<Post> {
           if (!reader.isNull) m.updatedAt = reader.readDateTime();
 
         case BsonFields.end:
-          m.$markSaved();
+          final _$PostSaved saved = m.$snapshot();
+
+          m.$markSaved(saved);
           return m;
       }
     }
@@ -608,4 +611,83 @@ abstract final class PostFields {
       ModelField<Post, DateTime>('created_at', const DateTimeCodec());
   static const ModelField<Post, DateTime> updatedAt =
       ModelField<Post, DateTime>('updated_at', const DateTimeCodec());
+}
+
+/// Reads and writes [PostTitle] as BSON.
+final class PostTitleCodec extends EmbeddedCodec<PostTitle> {
+  const PostTitleCodec();
+
+  static final BsonFields _names = BsonFields(const <String>[
+    'title',
+    'secret',
+  ]);
+
+  @override
+  List<String> get fields => const <String>['title', 'secret'];
+
+  @override
+  PostTitle read(BsonReader reader) {
+    final BsonFields names = _names;
+    String? v0;
+    String? v1;
+
+    while (true) {
+      switch (reader.nextField(names)) {
+        case 0:
+          if (!reader.isNull) v0 = reader.readString();
+        case 1:
+          if (!reader.isNull) v1 = reader.readString();
+
+        case BsonFields.end:
+          final PostTitle value = PostTitle(
+            title: v0 ?? EmbeddedCodec.missing('PostTitle', 'title'),
+            secret: v1,
+          );
+          return value;
+      }
+    }
+  }
+
+  @override
+  void write(BsonWriter writer, PostTitle value) {
+    writer.writeString('title', value.title);
+    if (value.secret case String v) writer.writeString('secret', v);
+  }
+
+  @override
+  void writeJson(JsonWriter writer, PostTitle value) {
+    writer.startObject();
+    writer.key('title');
+    writer.string(value.title);
+    writer.endObject();
+  }
+}
+
+mixin _$PostTitlePaths<M> {
+  String get $path;
+
+  ModelField<M, String> get title =>
+      ModelField<M, String>('${$path}.title', const StringCodec());
+  ModelField<M, String> get secret =>
+      ModelField<M, String>('${$path}.secret', const StringCodec());
+}
+
+/// The fields of a [PostTitle] in the model [M].
+final class PostTitleFields<M>
+    extends ModelFieldOf<M, PostTitle, PostTitle Function(PostTitle)>
+    with _$PostTitlePaths<M> {
+  const PostTitleFields(String path) : super(path, const PostTitleCodec());
+}
+
+/// The fields of the items of a list of [PostTitle] in the model [M].
+final class PostTitleListFields<M>
+    extends
+        ModelFieldOf<
+          M,
+          List<PostTitle>,
+          List<PostTitle> Function(List<PostTitle>)
+        >
+    with _$PostTitlePaths<M> {
+  const PostTitleListFields(String path)
+    : super(path, const ListCodec<PostTitle>(PostTitleCodec()));
 }

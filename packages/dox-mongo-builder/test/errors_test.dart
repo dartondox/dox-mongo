@@ -99,6 +99,21 @@ void main() {
           <String>['can not be late'],
         ),
         (
+          'a field that can be null, with a default',
+          '@Field()\nint? a = null;\n@Field()\nint? views = 5;',
+          <String>[
+            'The field "views" can be null, and has a default',
+            'Remove the "?", or the default.',
+            'int? views = 5;',
+          ],
+        ),
+        (
+          'a default in the constructor for a field that can be null',
+          'Post({this.a, this.views = 5});\n'
+              '@Field()\nint? a;\n@Field()\nint? views;',
+          <String>['The field "views" can be null, and has a default'],
+        ),
+        (
           'a constructor with a required parameter',
           'Post(this.note);\nString note;',
           <String>['needs a constructor with no required parameters'],
@@ -175,6 +190,100 @@ void main() {
       expect(
         await generateOne('@Embedded()\nabstract class A { int? a; }'),
         contains('can not be abstract'),
+      );
+    });
+
+    test('a field that can be null, with a default', () async {
+      for (String body in <String>[
+        'A({this.b, this.a = 1}); final int? a; final int? b;',
+        'int? b = null; int? a = 1;',
+      ]) {
+        expect(
+          await generateOne('@Embedded()\nclass A { $body }'),
+          allOf(
+            contains('The field "a" can be null, and has a default'),
+            isNot(contains('"b"')),
+          ),
+        );
+      }
+    });
+
+    test('a late field', () async {
+      for (String body in <String>['late int a;', 'A(this.a); late int a;']) {
+        expect(
+          await generateOne('@Embedded()\nclass A { $body }'),
+          contains('The field "a" can not be late: use a type with "?"'),
+        );
+      }
+    });
+
+    test('JSON code of Dox for a hidden or renamed field', () async {
+      Future<String> run(String field) => generateOne(
+        '@Embedded()\n@Serialize()\nclass A { A(this.a); $field }',
+        imports: "import 'package:dox_annotation/dox_annotation.dart';\n",
+      );
+      String hidden = await run('@Field(hidden: true) final int? a;');
+      expect(
+        hidden,
+        contains('The field "a" of A is hidden, but @Serialize()'),
+      );
+      expect(hidden, contains('return ACodec().json(value)'));
+      expect(
+        await run("@Field(name: 'b') final int? a;"),
+        contains('The field "a" of A is renamed, but @Serialize()'),
+      );
+      expect(await run('final int? a;'), isNot(startsWith('ERROR')));
+    });
+
+    test('a type that the file of the model does not import', () async {
+      Future<String> run(String type, String imports) =>
+          generate(<String, String>{
+            'b.dart':
+                "import 'package:dox_mongo/dox_mongo.dart';\n"
+                "part 'b.g.dart';\n"
+                '@Embedded()\nclass B { int? a; }\nenum Kind { x }',
+            'c.dart':
+                "import 'dart:typed_data';\n"
+                "import 'package:dox_mongo/dox_mongo.dart';\n"
+                "import 'b.dart';\nmixin C { @Field()\n$type? some; }",
+            'a.dart':
+                "import 'package:dox_mongo/dox_mongo.dart';\n"
+                "import 'c.dart';\n$imports\npart 'a.g.dart';\n"
+                '@MongoModel()\nclass Post extends PostGenerator with C {}',
+          });
+      for (String type in <String>['B', 'Kind', 'List<B>']) {
+        String output = await run(type, '');
+        expect(
+          output,
+          contains('of the field "some" is not imported in package:app/a.dart'),
+        );
+        expect(output, contains("import 'package:app/b.dart';"));
+        expect(await run(type, "import 'b.dart';"), isNot(contains('ERROR')));
+      }
+      expect(await run('Uint8List', ''), contains("import 'dart:typed_data';"));
+      expect(await run('DateTime', ''), isNot(contains('ERROR')));
+    });
+
+    test('a file between that hides the generated classes', () async {
+      Future<String> run(String export, [String more = '']) =>
+          generate(<String, String>{
+            'b.dart':
+                "import 'package:dox_mongo/dox_mongo.dart';\n"
+                "part 'b.g.dart';\n@Embedded()\nclass B { int? a; }",
+            'all.dart': export,
+            'a.dart':
+                "import 'package:dox_mongo/dox_mongo.dart';\n"
+                "import 'all.dart';\n$more\npart 'a.g.dart';\n"
+                '${model('@Field()\nB? b;')}',
+          });
+      String output = await run("export 'b.dart' show B;");
+      expect(output, contains('hides the generated class BCodec'));
+      expect(output, contains("import 'package:app/b.dart';"));
+      expect(output, contains('B? b;'));
+      expect(await run("export 'b.dart';"), isNot(contains('ERROR')));
+      expect(
+        await run("export 'b.dart' show B;", "import 'b.dart';"),
+        isNot(contains('ERROR')),
       );
     });
 

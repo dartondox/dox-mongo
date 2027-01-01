@@ -7,6 +7,7 @@ class ApiRouter extends Router {
   void register() {
     Route.bind<Post>('post', _post);
     Route.get<PostController>('/posts', (PostController c) => c.index);
+    Route.get<PostController>('/titles', (PostController c) => c.titles);
     Route.get<PostController>('/posts/{post}', (PostController c) => c.show);
     Route.post<PostController>('/posts', (PostController c) => c.store);
   }

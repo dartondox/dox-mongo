@@ -19,6 +19,21 @@ const OpenApiRegistry openApiRegistry = OpenApiRegistry(
     ),
     OpenApiOperation(
       controller: 'PostController',
+      method: 'titles',
+      argumentTypes: <String>['DoxRequest'],
+      tags: <String>['Post'],
+      responses: <int, ResponseDoc>{
+        200: ResponseDoc(
+          description: 'Successful response',
+          schema: <String, dynamic>{
+            'type': 'array',
+            'items': <String, dynamic>{},
+          },
+        ),
+      },
+    ),
+    OpenApiOperation(
+      controller: 'PostController',
       method: 'show',
       argumentTypes: <String>['DoxRequest', 'Post'],
       tags: <String>['Post'],
@@ -42,6 +57,7 @@ const OpenApiRegistry openApiRegistry = OpenApiRegistry(
   ],
   routes: <OpenApiRouteBinding>[
     OpenApiRouteBinding('GET', '/posts', 'PostController.index'),
+    OpenApiRouteBinding('GET', '/titles', 'PostController.titles'),
     OpenApiRouteBinding('GET', '/posts/{post}', 'PostController.show'),
     OpenApiRouteBinding('POST', '/posts', 'PostController.store'),
   ],

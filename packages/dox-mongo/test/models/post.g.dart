@@ -20,7 +20,7 @@ abstract class PostGenerator extends Model<Post> {
   bool get $timestamps => true;
 
   @override
-  SavedValues $snapshot() {
+  _$PostSaved $snapshot() {
     Post m = this as Post;
     return _$PostSaved(
       m.title,
@@ -188,7 +188,7 @@ final class _$PostSaved extends SavedValues {
   Author? author;
   List<String>? tags;
   double? rating;
-  Status status;
+  Status? status;
   DateTime? publishedAt;
   List<Comment>? comments;
   String? secret;
@@ -220,6 +220,7 @@ final class PostCodec implements BsonCodec<Post> {
   Post read(BsonReader reader) {
     final BsonFields names = _names;
     final Post m = Post();
+    bool has7 = false;
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -238,8 +239,10 @@ final class PostCodec implements BsonCodec<Post> {
         case 6:
           if (!reader.isNull) m.rating = reader.readDouble();
         case 7:
-          if (!reader.isNull)
+          if (!reader.isNull) {
             m.status = const EnumCodec<Status>(Status.values).readValue(reader);
+            has7 = true;
+          }
         case 8:
           if (!reader.isNull) m.publishedAt = reader.readDateTime();
         case 9:
@@ -254,7 +257,9 @@ final class PostCodec implements BsonCodec<Post> {
           if (!reader.isNull) m.updatedAt = reader.readDateTime();
 
         case BsonFields.end:
-          m.$markSaved();
+          final _$PostSaved saved = m.$snapshot();
+          if (!has7) saved.status = null;
+          m.$markSaved(saved);
           return m;
       }
     }
@@ -419,4 +424,97 @@ final class PostTitleListFields<M>
     with _$PostTitlePaths<M> {
   const PostTitleListFields(String path)
     : super(path, const ListCodec<PostTitle>(PostTitleCodec()));
+}
+
+/// Reads and writes [PostSecret] as BSON.
+final class PostSecretCodec extends EmbeddedCodec<PostSecret> {
+  const PostSecretCodec();
+
+  static final BsonFields _names = BsonFields(const <String>[
+    'title',
+    'author',
+    'pw',
+  ]);
+
+  @override
+  List<String> get fields => const <String>['title', 'author', 'pw'];
+
+  @override
+  PostSecret read(BsonReader reader) {
+    final BsonFields names = _names;
+    String? v0;
+    Author? v1;
+    String? v2;
+
+    while (true) {
+      switch (reader.nextField(names)) {
+        case 0:
+          if (!reader.isNull) v0 = reader.readString();
+        case 1:
+          if (!reader.isNull) v1 = const AuthorCodec().readValue(reader);
+        case 2:
+          if (!reader.isNull) v2 = reader.readString();
+
+        case BsonFields.end:
+          final PostSecret value = PostSecret(
+            title: v0,
+            writer: v1,
+            secret: v2,
+          );
+          return value;
+      }
+    }
+  }
+
+  @override
+  void write(BsonWriter writer, PostSecret value) {
+    if (value.title case String v) writer.writeString('title', v);
+    if (value.writer case Author v)
+      const AuthorCodec().writeValue(writer, 'author', v);
+    if (value.secret case String v) writer.writeString('pw', v);
+  }
+
+  @override
+  void writeJson(JsonWriter writer, PostSecret value) {
+    writer.startObject();
+    writer.key('title');
+    writer.string(value.title);
+    writer.key('author');
+    if (value.writer case Author v) {
+      const AuthorCodec().writeJson(writer, v);
+    } else {
+      writer.string(null);
+    }
+    writer.endObject();
+  }
+}
+
+mixin _$PostSecretPaths<M> {
+  String get $path;
+
+  ModelField<M, String> get title =>
+      ModelField<M, String>('${$path}.title', const StringCodec());
+  AuthorFields<M> get writer => AuthorFields<M>('${$path}.author');
+  ModelField<M, String> get secret =>
+      ModelField<M, String>('${$path}.pw', const StringCodec());
+}
+
+/// The fields of a [PostSecret] in the model [M].
+final class PostSecretFields<M>
+    extends ModelFieldOf<M, PostSecret, PostSecret Function(PostSecret)>
+    with _$PostSecretPaths<M> {
+  const PostSecretFields(String path) : super(path, const PostSecretCodec());
+}
+
+/// The fields of the items of a list of [PostSecret] in the model [M].
+final class PostSecretListFields<M>
+    extends
+        ModelFieldOf<
+          M,
+          List<PostSecret>,
+          List<PostSecret> Function(List<PostSecret>)
+        >
+    with _$PostSecretPaths<M> {
+  const PostSecretListFields(String path)
+    : super(path, const ListCodec<PostSecret>(PostSecretCodec()));
 }

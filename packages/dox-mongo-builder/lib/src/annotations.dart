@@ -12,6 +12,20 @@ abstract final class Annotations {
   static const TypeChecker embedded = TypeChecker.fromUrl('$_home#Embedded');
   static const TypeChecker field = TypeChecker.fromUrl('$_home#Field');
 
+  /// The annotation of Dox that writes JSON code for the class, eg. `@Dto()`, or
+  /// null.
+  static String? jsonOf(ClassElement element) {
+    for (ElementAnnotation each in element.metadata.annotations) {
+      Element? type = each.computeConstantValue()?.type?.element;
+      String? name = type?.name;
+      if ((name == 'Serialize' || name == 'Dto') &&
+          '${type!.library?.uri}'.startsWith('package:dox_')) {
+        return '@$name()';
+      }
+    }
+    return null;
+  }
+
   /// The `@Field()` of [element], or null.
   static DartObject? fieldOf(FieldElement element) =>
       field.firstAnnotationOfExact(element);

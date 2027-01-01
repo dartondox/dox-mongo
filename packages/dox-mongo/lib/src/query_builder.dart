@@ -4,11 +4,13 @@ enum _Trash { without, with_, only }
 
 /// What a query has. A model that was read has none, so it stays small.
 final class _QueryState {
-  final _Clause where = _Clause();
+  _Clause where = _Clause();
 
   /// The path, and 1 or -1.
   List<(String, int)>? order;
-  int limit = 0;
+
+  /// Null: no limit.
+  int? limit;
   int offset = 0;
   _Trash trash = _Trash.without;
   String connection = Mongo.defaultName;
@@ -42,17 +44,19 @@ abstract class QueryBuilder<M extends Model<M>>
   /// All commands of the models go through here. A session of a transaction
   /// goes here too, when the driver has them.
   MongoCollection<R> _collectionOf<R>(BsonCodec<R> codec) =>
-      Mongo.database(_lazyState?.connection ?? Mongo.defaultName)
-          .collection($collection)
-          .withCodec<R>(codec);
+      Mongo.database(_connection).collection($collection).withCodec<R>(codec);
 
-  MongoCollection<M> get _collection {
-    String? connection = _lazyState?.connection;
-    return _collectionOf<M>(
-      connection == null || connection == Mongo.defaultName
-          ? $codec
-          : _ConnectionCodec<M>($codec, connection),
-    );
+  MongoCollection<M> get _collection => _collectionOf<M>(
+    _connection == Mongo.defaultName
+        ? $codec
+        : _ConnectionCodec<M>($codec, _connection),
+  );
+
+  String get _connection => _lazyState?.connection ?? Mongo.defaultName;
+
+  /// The same as [withConnection], and makes no state when it changes nothing.
+  void _useConnection(String name) {
+    if (name != _connection) _state.connection = name;
   }
 
   /// Uses the connection with this [MongoConfig.name]. The models that the
@@ -130,7 +134,7 @@ abstract class QueryBuilder<M extends Model<M>>
   QueryBuilder<M> orderByDesc<V>(ModelField<M, V> field) =>
       orderBy(field, 'desc');
 
-  /// At most [count] documents. 0 is no limit.
+  /// At most [count] documents. 0 gives none.
   QueryBuilder<M> limit(int count) {
     _state.limit = RangeError.checkNotNegative(count, 'count');
     return this;
@@ -162,8 +166,12 @@ abstract class QueryBuilder<M extends Model<M>>
     batchSize: batchSize,
   );
 
+  /// A limit of 0. The server would read it as "no limit", so nothing is sent.
+  bool get _isNone => _lazyState?.limit == 0;
+
   /// All documents that the query finds.
-  Future<List<M>> get() => _cursor<M>(_collection).toList();
+  Future<List<M>> get() async =>
+      _isNone ? <M>[] : await _cursor<M>(_collection).toList();
 
   /// Like [get], but the rows are an `@Embedded()` class with only some of the
   /// fields. The server sends only those.
@@ -171,10 +179,14 @@ abstract class QueryBuilder<M extends Model<M>>
   /// ```dart
   /// List<PostTitle> titles = await Post().getAs(const PostTitleCodec());
   /// ```
-  Future<List<R>> getAs<R>(EmbeddedCodec<R> codec) => _cursor<R>(
-    _collectionOf<R>(codec),
-    projection: _Projection(codec.fields),
-  ).toList();
+  ///
+  /// To return the rows as JSON, see [EmbeddedCodec.jsonList].
+  Future<List<R>> getAs<R>(EmbeddedCodec<R> codec) async => _isNone
+      ? <R>[]
+      : await _cursor<R>(
+          _collectionOf<R>(codec),
+          projection: _Projection(codec.fields),
+        ).toList();
 
   /// The documents one by one, for a result that is too big for a list. The
   /// server sends [chunkSize] at a time.
@@ -182,8 +194,9 @@ abstract class QueryBuilder<M extends Model<M>>
   /// ```dart
   /// await for (Post post in Post().cursor()) { ... }
   /// ```
-  Stream<M> cursor({int chunkSize = 1000}) =>
-      _cursor<M>(_collection, batchSize: chunkSize);
+  Stream<M> cursor({int chunkSize = 1000}) => _isNone
+      ? Stream<M>.empty()
+      : _cursor<M>(_collection, batchSize: chunkSize);
 
   Future<M?> _first(_Filter filter) =>
       _collection.findOne(filter, sort: _sort, skip: _lazyState?.offset ?? 0);
@@ -223,7 +236,11 @@ abstract class QueryBuilder<M extends Model<M>>
       throw ArgumentError.value(perPage, 'perPage', 'Must be 1 or more');
     }
     int page = currentPage < 1 ? 1 : currentPage;
-    limit(perPage).offset((page - 1) * perPage);
+    // no collection has so many documents, and the product can not overflow
+    int before = page - 1 > _maxOffset ~/ perPage
+        ? _maxOffset
+        : (page - 1) * perPage;
+    limit(perPage).offset(before);
     List<M> data;
     int total;
     try {
@@ -243,6 +260,8 @@ abstract class QueryBuilder<M extends Model<M>>
     );
   }
 
+  static const int _maxOffset = 1 << 53;
+
   // ---- write ----
 
   /// A write of a query needs a condition, so that a mistake does not change
@@ -255,7 +274,7 @@ abstract class QueryBuilder<M extends Model<M>>
         'documents, use whereRaw(BsonDocument())',
       );
     }
-    if (state.limit != 0 || state.offset != 0) {
+    if (state.limit != null || state.offset != 0) {
       throw StateError('$method() can not have a limit() or an offset()');
     }
   }
@@ -334,10 +353,12 @@ abstract class QueryBuilder<M extends Model<M>>
     return _updateAll(_softDelete(_now()));
   }
 
-  /// [delete] that also removes documents of a model with `softDelete: true`.
-  /// To remove the soft deleted ones, add [withTrash] or [onlyTrashed].
+  /// [delete] that also removes documents of a model with `softDelete: true`,
+  /// and those that are soft deleted already. For only these, add
+  /// [onlyTrashed].
   Future<int> forceDelete() async {
-    _checkWrite('delete');
+    _checkWrite('forceDelete');
+    if (_state.trash == _Trash.without) _state.trash = _Trash.with_;
     return (await _collection.deleteMany(_filter())).deletedCount;
   }
 
@@ -346,7 +367,7 @@ abstract class QueryBuilder<M extends Model<M>>
   Future<int> restore() async {
     UpdateChanges<M> changes = _restore();
     _checkWrite('restore');
-    if (_state.trash == _Trash.without) _state.trash = _Trash.only;
+    _state.trash = _Trash.only;
     return _updateAll(changes);
   }
 
@@ -420,20 +441,30 @@ abstract class QueryBuilder<M extends Model<M>>
   ///
   /// A stage is raw BSON: never put data of a request in it that is more than a
   /// text or a number.
-  Future<List<R>> aggregate<R>(List<BsonDocument> stages, BsonCodec<R> codec) {
+  Future<List<R>> aggregate<R>(
+    List<BsonDocument> stages,
+    BsonCodec<R> codec,
+  ) async {
+    if (_isNone) return <R>[];
     _QueryState? state = _lazyState;
     _Filter filter = _filter();
     _Sort? sort = _sort;
-    return _collectionOf<R>(codec).aggregate(<BsonWritable>[
+    int? limit = state?.limit;
+    List<R> rows = await _collectionOf<R>(codec).aggregate(<BsonWritable>[
       // some stages must be the first one
       if (filter._conditions.isNotEmpty) _Stage(r'$match', filter),
       if (sort != null) _Stage(r'$sort', sort),
       if (state != null && state.offset != 0)
         BsonDocument()..setInt(r'$skip', state.offset),
-      if (state != null && state.limit != 0)
-        BsonDocument()..setInt(r'$limit', state.limit),
+      if (limit != null) BsonDocument()..setInt(r'$limit', limit),
       ...stages,
     ]).toList();
+    if (_connection != Mongo.defaultName) {
+      for (R row in rows) {
+        if (row is QueryBuilder) row._useConnection(_connection);
+      }
+    }
+    return rows;
   }
 }
 

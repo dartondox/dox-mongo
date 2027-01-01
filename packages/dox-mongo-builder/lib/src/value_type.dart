@@ -122,7 +122,7 @@ final class ValueType {
     ValueType? simple = switch (home) {
       'dart:core' => _core[name],
       'dart:typed_data' when name == 'Uint8List' => ValueType._(
-        '${Names.prefixOf(element, library)}Uint8List',
+        '${_prefixOf(element, field, library)}Uint8List',
         'BinaryCodec()',
         isFixed: false,
       ),
@@ -141,8 +141,8 @@ final class ValueType {
       }
       return _list(_read(item, field, library));
     }
-    String prefix = Names.prefixOf(element, library);
     if (element is EnumElement) {
+      String prefix = _prefixOf(element, field, library);
       return ValueType._(
         '$prefix$name',
         'EnumCodec<$prefix$name>($prefix$name.values)',
@@ -150,6 +150,7 @@ final class ValueType {
     }
     if (element is ClassElement &&
         Annotations.embedded.hasAnnotationOf(element)) {
+      String prefix = _prefixOf(element, field, library);
       _checkVisible(element, field, library);
       return ValueType._(
         '$prefix$name',
@@ -174,6 +175,27 @@ final class ValueType {
     );
   }
 
+  /// The prefix of [element] in [library], eg. `o.`, or empty. An error when
+  /// [library] does not see it: [field] can be of a class in another file.
+  static String _prefixOf(
+    Element element,
+    FieldElement field,
+    LibraryElement library,
+  ) {
+    if (element.library == library) return '';
+    LibraryImport? import = Names.importOf(element, library);
+    if (import == null) {
+      throw ModelError(
+        'The type ${element.displayName} of the field "${field.displayName}" '
+        'is not imported in ${library.uri}.',
+        hint: "Add \"import '${element.library!.uri}';\" to that file.",
+        element: field,
+      );
+    }
+    String? prefix = import.prefix?.element.name;
+    return prefix == null ? '' : '$prefix.';
+  }
+
   /// The generated classes of [element] have other names than [element]: a
   /// `show` hides them.
   static void _checkVisible(
@@ -189,10 +211,12 @@ final class ValueType {
       '${name}Fields',
       '${name}ListFields',
     ]) {
-      if (Names.isVisible(import, needed)) continue;
+      if (Names.isVisible(import, library, element.library, needed)) continue;
       throw ModelError(
         'The import of $name hides the generated class $needed.',
-        hint: 'Import the file of $name with no "show" and no "hide".',
+        hint:
+            'In ${library.uri}, import the file of $name with no "show" and no '
+            '"hide": import \'${element.library.uri}\';',
         element: field,
       );
     }

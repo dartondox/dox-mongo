@@ -41,15 +41,50 @@ abstract final class Names {
     return found;
   }
 
-  /// The prefix of [element] in [library], eg. `o.`, or empty.
-  static String prefixOf(Element element, LibraryElement library) {
-    String? prefix = importOf(element, library)?.prefix?.element.name;
-    return prefix == null ? '' : '$prefix.';
+  /// True when an import with the prefix of [import] gives [name] of the library
+  /// [home] to [library]. It also finds a name that is not generated yet.
+  static bool isVisible(
+    LibraryImport import,
+    LibraryElement library,
+    LibraryElement home,
+    String name,
+  ) {
+    String? prefix = import.prefix?.element.name;
+    for (LibraryFragment fragment in library.fragments) {
+      for (LibraryImport each in fragment.libraryImports) {
+        if (each.prefix?.element.name == prefix &&
+            _allows(each.combinators, name) &&
+            _gives(each.importedLibrary, home, name, <LibraryElement>{})) {
+          return true;
+        }
+      }
+    }
+    return false;
   }
 
-  /// False when [import] has a `show` without [name], or a `hide` with it.
-  static bool isVisible(LibraryImport import, String name) {
-    for (NamespaceCombinator combinator in import.combinators) {
+  /// True when [library] is [home], or exports [name] of it.
+  static bool _gives(
+    LibraryElement? library,
+    LibraryElement home,
+    String name,
+    Set<LibraryElement> seen,
+  ) {
+    if (library == home) return true;
+    if (library == null || !seen.add(library)) return false;
+    for (LibraryFragment fragment in library.fragments) {
+      for (LibraryExport export in fragment.libraryExports) {
+        if (_allows(export.combinators, name) &&
+            _gives(export.exportedLibrary, home, name, seen)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// False for a `show` without [name], or a `hide` with it.
+  static bool _allows(List<NamespaceCombinator> combinators, String name) {
+    for (NamespaceCombinator combinator in combinators) {
       switch (combinator) {
         case ShowElementCombinator():
           if (!combinator.shownNames.contains(name)) return false;

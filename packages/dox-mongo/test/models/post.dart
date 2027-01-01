@@ -71,3 +71,14 @@ class PostTitle {
   final String title;
   final int views;
 }
+
+@Embedded()
+class PostSecret {
+  const PostSecret({this.title, this.writer, this.secret});
+
+  final String? title;
+  @Field(name: 'author')
+  final Author? writer;
+  @Field(name: 'pw', hidden: true)
+  final String? secret;
+}

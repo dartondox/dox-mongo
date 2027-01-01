@@ -20,7 +20,7 @@ abstract class PostGenerator extends Model<Post> {
   bool get $timestamps => true;
 
   @override
-  SavedValues $snapshot() {
+  _$PostSaved $snapshot() {
     Post m = this as Post;
     return _$PostSaved(
       m.title,
@@ -163,6 +163,7 @@ final class PostCodec implements BsonCodec<Post> {
   Post read(BsonReader reader) {
     final BsonFields names = _names;
     final Post m = Post();
+
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -184,7 +185,9 @@ final class PostCodec implements BsonCodec<Post> {
           if (!reader.isNull) m.updatedAt = reader.readDateTime();
 
         case BsonFields.end:
-          m.$markSaved();
+          final _$PostSaved saved = m.$snapshot();
+
+          m.$markSaved(saved);
           return m;
       }
     }
@@ -397,7 +400,7 @@ abstract class NoteGenerator extends Model<Note> with SoftDeletes<Note> {
   bool get $timestamps => true;
 
   @override
-  SavedValues $snapshot() {
+  _$NoteSaved $snapshot() {
     Note m = this as Note;
     return _$NoteSaved(m.text, m.createdAt, m.updatedAt, m.deletedAt);
   }
@@ -485,6 +488,7 @@ final class NoteCodec implements BsonCodec<Note> {
   Note read(BsonReader reader) {
     final BsonFields names = _names;
     final Note m = Note();
+
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -499,7 +503,9 @@ final class NoteCodec implements BsonCodec<Note> {
           if (!reader.isNull) m.deletedAt = reader.readDateTime();
 
         case BsonFields.end:
-          m.$markSaved();
+          final _$NoteSaved saved = m.$snapshot();
+
+          m.$markSaved(saved);
           return m;
       }
     }
@@ -545,7 +551,7 @@ abstract class SessionGenerator extends Model<Session> {
   bool get $timestamps => true;
 
   @override
-  SavedValues $snapshot() {
+  _$SessionSaved $snapshot() {
     Session m = this as Session;
     return _$SessionSaved(m.lastSeen, m.createdAt, m.updatedAt);
   }
@@ -627,6 +633,7 @@ final class SessionCodec implements BsonCodec<Session> {
   Session read(BsonReader reader) {
     final BsonFields names = _names;
     final Session m = Session();
+
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -639,7 +646,9 @@ final class SessionCodec implements BsonCodec<Session> {
           if (!reader.isNull) m.updatedAt = reader.readDateTime();
 
         case BsonFields.end:
-          m.$markSaved();
+          final _$SessionSaved saved = m.$snapshot();
+
+          m.$markSaved(saved);
           return m;
       }
     }

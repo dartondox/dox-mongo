@@ -58,6 +58,10 @@ Future<void> _use(App app) async {
   expect(DateTime.parse('${post['created_at']}').isUtc, isTrue);
 
   expect((await app.send('GET', '/posts/${post['id']}')).$2, post);
+  // the secret is hidden
+  expect((await app.send('GET', '/titles')).$2, <Map<String, String>>[
+    <String, String>{'title': 'Hello'},
+  ]);
   expect((await app.send('GET', '/posts/${ObjectId()}')).$1, 404);
   expect((await app.send('GET', '/posts/nothing')).$1, 404);
   expect(

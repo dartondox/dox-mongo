@@ -105,6 +105,16 @@ await post.save(); // sends only views and updated_at
 
 An embedded document or a list goes as a whole when it changed.
 
+If another request deleted the document, `save()` throws a `ModelNotFoundException`. Thus you do not lose a change without an error. In a Dox app, the answer is a 404.
+
+To change a document only if it did not change before, add a condition to the model. The result is 0 when the condition is not true.
+
+```dart
+int taken = await post
+    .where(PostFields.views, 0)
+    .update(<Change<Post>>[PostFields.views.set(1)]);
+```
+
 ## Find documents
 
 ```dart
@@ -133,6 +143,10 @@ Each condition also has a form with `or`, for example `orWhere`.
 | `whereContains(field, value)` | a list with this item |
 | `whereGroup(...)` | conditions in parentheses |
 | `whereRaw(document)` | a filter of MongoDB |
+
+The type must be the same as in the model. For a `double` field, write `1.0` and not `1`. For an empty list, write its type, for example `<int>[]`.
+
+Two conditions on a list of embedded documents can match two different items of the list.
 
 A value is always data. Thus the input of a request cannot change the query. This is not true for `whereRaw`: do not put a document from a request in it.
 
@@ -182,6 +196,15 @@ class PostTitle {
 
 ```dart
 List<PostTitle> titles = await Post().getAs(const PostTitleCodec());
+```
+
+To return the rows from a controller, use `jsonList()` of the codec. It does not write the hidden fields. For one object, use `json()`.
+
+```dart
+Future<List<JsonWritable>> titles(DoxRequest req) async {
+  const PostTitleCodec codec = PostTitleCodec();
+  return codec.jsonList(await Post().getAs(codec));
+}
 ```
 
 ### Find the model of a route
@@ -245,7 +268,7 @@ List<Note> deleted = await Note().onlyTrashed().get();
 await note.restore();
 ```
 
-`withTrash()` finds all documents. `forceDelete()` removes a document from the database.
+`withTrash()` finds all documents. `forceDelete()` removes documents from the database, also those that are deleted already.
 
 ## Add indexes
 

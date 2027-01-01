@@ -67,12 +67,13 @@ bool _isApp(String id) => id.startsWith('app|');
 void _ignore(Object record) {}
 
 /// [body] in a file `a.dart` with its import and part.
-Future<String> generateOne(String body) => generate(<String, String>{
-  'a.dart':
-      "import 'dart:typed_data';\n"
-      "import 'package:dox_mongo/dox_mongo.dart';\n"
-      "part 'a.g.dart';\n$body",
-});
+Future<String> generateOne(String body, {String imports = ''}) =>
+    generate(<String, String>{
+      'a.dart':
+          "import 'dart:typed_data';\n"
+          "import 'package:dox_mongo/dox_mongo.dart';\n"
+          "${imports}part 'a.g.dart';\n$body",
+    });
 
 /// [code] without white space and trailing commas, so that formatting does not
 /// matter.

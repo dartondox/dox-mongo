@@ -11,6 +11,11 @@ class PostController {
         perPage: 2,
       );
 
+  Future<List<JsonWritable>> titles(DoxRequest req) async {
+    const PostTitleCodec codec = PostTitleCodec();
+    return codec.jsonList(await Post().getAs(codec));
+  }
+
   Post show(DoxRequest req, Post post) => post;
 
   Future<Post> store(DoxRequest req, CreatePostDto dto) async {

@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:dox_annotation/dox_annotation.dart';
+import 'package:dox_mongo/src/json_object.dart';
 import 'package:dox_mongo_driver/dox_mongo_driver.dart';
 
 /// Reads and writes the values of a field. `dox_mongo_builder` picks it by the
@@ -260,6 +261,9 @@ final class _JsonItem<V> implements JsonWritable {
 
   @override
   void writeJson(JsonWriter writer) => _codec.writeJson(writer, _value);
+
+  /// For `jsonEncode()`, which finds it by its name.
+  Object? toJson() => TreeWriter.valueOf(this);
 }
 
 /// The codec of an `@Embedded()` class, eg. `AuthorCodec`. `dox_mongo_builder`
@@ -272,6 +276,20 @@ abstract class EmbeddedCodec<V> extends ValueCodec<V> implements BsonCodec<V> {
 
   /// The names of the fields in the database.
   List<String> get fields;
+
+  /// [value] for a response or `jsonEncode()`, with no hidden fields. The class
+  /// itself has no JSON code.
+  JsonWritable json(V value) => _JsonItem<V>(this, value);
+
+  /// [json] for a list, eg. the rows of `getAs()`.
+  ///
+  /// ```dart
+  /// const PostTitleCodec codec = PostTitleCodec();
+  /// return codec.jsonList(await Post().getAs(codec));
+  /// ```
+  List<JsonWritable> jsonList(List<V> values) => <JsonWritable>[
+    for (V value in values) json(value),
+  ];
 
   @override
   V readValue(BsonReader reader) {

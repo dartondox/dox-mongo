@@ -28,6 +28,15 @@ class Post extends PostGenerator {
   String? secret;
 }
 
+@Embedded()
+class PostTitle {
+  const PostTitle({required this.title, this.secret});
+  final String title;
+
+  @Field(hidden: true)
+  final String? secret;
+}
+
 /// In the same file as the model: both builders write into `post.g.dart`.
 @Dto()
 class CreatePostDto {

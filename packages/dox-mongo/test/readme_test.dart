@@ -95,6 +95,11 @@ void main() {
     expect(deleted.single.id, note.id);
     expect(await Note().count(), 1);
 
+    int taken = await post.where(PostFields.views, 0).update(<Change<Post>>[
+      PostFields.views.set(1),
+    ]);
+    expect(taken, 1);
+
     await post.delete();
     await Post().where(PostFields.title, 'Hello').delete();
     expect(await Post().count(), 0);
@@ -107,6 +112,7 @@ void main() {
       '../test-app/lib/config/mongo.dart',
       '../test-app/lib/providers/mongo_provider.dart',
       '../test-app/lib/routes/api.dart',
+      '../test-app/lib/app/post.controller.dart',
     ].map(_code).join('\n');
     for (String readme in <String>[
       'README.md',

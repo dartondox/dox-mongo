@@ -201,6 +201,33 @@ void main() {
     expect(() => Post().limit(-1), throwsRangeError);
   });
 
+  test('limit(0) gives no rows', () async {
+    expect(await Post().limit(0).get(), isEmpty);
+    expect(await Post().limit(0).cursor().toList(), isEmpty);
+    expect(await Post().limit(0).getAs(const PostTitleCodec()), isEmpty);
+    expect(
+      await Post()
+          .limit(0)
+          .aggregate(<BsonDocument>[], const BsonDocumentCodec()),
+      isEmpty,
+    );
+    await expectLater(
+      Post().where(PostFields.title, 'a').limit(0).delete(),
+      throwsStateError,
+    );
+  });
+
+  test('a cursor that is open at Mongo.close() ends with an error', () async {
+    Mongo.open(MongoConfig(url: url));
+    int count = 0;
+    await expectLater(() async {
+      await for (Post _ in Post().cursor(chunkSize: 2)) {
+        if (++count == 1) Mongo.open(MongoConfig(url: url));
+      }
+    }(), throwsA(isA<MongoException>()));
+    expect(count, lessThan(4));
+  });
+
   test('getFirst, find and the others for one', () async {
     Post first = (await Post().orderByDesc(PostFields.title).getFirst())!;
     expect(first.title, 'd');
@@ -285,6 +312,25 @@ void main() {
     );
   });
 
+  test('the rows of getAs() as JSON, with no hidden fields', () async {
+    const PostSecretCodec codec = PostSecretCodec();
+    await Post().where(PostFields.title, 'a').update(<Change<Post>>[
+      PostFields.secret.set('x'),
+    ]);
+    List<PostSecret> rows = await Post()
+        .where(PostFields.title, 'a')
+        .getAs(codec);
+    expect(rows.single.secret, 'x');
+    expect(
+      jsonEncode(codec.jsonList(rows)),
+      '[{"title":"a","author":{"name":"Aye","city":"Yangon"}}]',
+    );
+    expect(
+      jsonEncode(codec.json(rows.single)),
+      '{"title":"a","author":{"name":"Aye","city":"Yangon"}}',
+    );
+  });
+
   test('cursor()', () async {
     await Note().insertMany(<Note>[
       for (int i = 0; i < 500; i++) Note()..rank = i,
@@ -325,6 +371,12 @@ void main() {
           .lastPage,
       0,
     );
+    Pagination<Post> far = await Post().paginate(
+      currentPage: 0x7fffffffffffffff,
+      perPage: 100,
+    );
+    expect(far.data, isEmpty);
+    expect(far.total, 4);
     await expectLater(
       Post().paginate(currentPage: 1, perPage: 0),
       throwsArgumentError,
@@ -450,6 +502,30 @@ void main() {
       Post().where(PostFields.title, 'a').restore(),
       throwsStateError,
     );
+  });
+
+  test('forceDelete() and restore() of a query, and soft deletes', () async {
+    await Note().insertMany(<Note>[
+      for (int i = 0; i < 4; i++) Note()..rank = i,
+    ]);
+    await Note().whereOp(NoteFields.rank, Op.lt, 2).delete();
+    Note live = await Note().where(NoteFields.rank, 3).firstOrFail();
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    // only what is deleted changes, also updated_at
+    expect(await Note().withTrash().whereNotNull(NoteFields.rank).restore(), 2);
+    expect((await Note().find(live.id!))!.updatedAt, live.updatedAt);
+
+    await Note().where(NoteFields.rank, 0).delete();
+    expect(
+      await Note()
+          .onlyTrashed()
+          .whereOp(NoteFields.rank, Op.lt, 2)
+          .forceDelete(),
+      1,
+    );
+    await Note().where(NoteFields.rank, 1).delete();
+    expect(await Note().whereOp(NoteFields.rank, Op.lt, 3).forceDelete(), 2);
+    expect(await Note().withTrash().count(), 1);
   });
 
   group('aggregation', () {
@@ -583,6 +659,27 @@ void main() {
       );
       expect(await read.delete(), 1);
       expect(await Post().withConnection('archive').count(), 0);
+    });
+
+    test('insertMany() and aggregate() keep the name in the models', () async {
+      Mongo.open(MongoConfig(url: url, name: 'archive', database: 'query2'));
+      await Mongo.database('archive').collection('posts').drop();
+      QueryBuilder<Post> archive() => Post().withConnection('archive');
+      Post post = Post()..title = 'old';
+      await (Post()..withConnection('archive')).insertMany(<Post>[post]);
+      post.title = 'older';
+      await post.save();
+      expect((await archive().find(post.id!))!.title, 'older');
+      Post read = (await archive().aggregate(
+        <BsonDocument>[],
+        const PostCodec(),
+      )).single..title = 'oldest';
+      await read.save();
+      expect((await archive().find(post.id!))!.title, 'oldest');
+      // and back to the default one
+      await Post().insertMany(<Post>[read..id = ObjectId()]);
+      expect(await read.delete(), 1);
+      expect(await archive().count(), 1);
     });
 
     test('one that is not open, and a URL with no database', () async {

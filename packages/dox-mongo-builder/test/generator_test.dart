@@ -106,7 +106,7 @@ class A extends Base {
   A(this.first, {this.size = 3, this.city = 'x', int? other}) : _p = other;
   final String first;
   final int size;
-  final String? city;
+  final String city;
   int? later;
   List<int> list = <int>[];
   int? _p;
@@ -127,6 +127,31 @@ class A extends Base {
       code,
       contains('..list=constListCodec<int>(IntCodec()).copy(value.list)'),
     );
+  });
+
+  test('a default that is a static name of the class', () async {
+    String code = await generateOne(r'''
+const int top = 1;
+@Embedded()
+class A {
+  const A({
+    this.a = max,
+    this.b = top,
+    this.c = const <int>[max, A._min, top],
+    this.d = '${max} of a  b',
+  });
+  static const int max = 9;
+  static const int _min = 0;
+  final int a;
+  final int b;
+  final List<int> c;
+  final String d;
+}
+''');
+    expect(code, contains('v0 ?? A.max'));
+    expect(code, contains('v1 ?? top'));
+    expect(flat(code), contains('v2??const<int>[A.max,A._min,top]'));
+    expect(code, contains(r"v3 ?? '${A.max} of a  b'"));
   });
 
   test('an embedded class that can not change has no copy()', () async {

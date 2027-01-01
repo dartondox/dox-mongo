@@ -28,12 +28,12 @@ final class DoxMongoGenerator extends Generator {
           _class(element, '@Embedded()'),
           buildStep,
         );
-        List<StoredField> fields = reader.readEmbedded();
+        List<StoredField> fields = await reader.readEmbedded();
         out.write(
           EmbeddedWriter(
             reader.name,
             fields,
-            reader.readArguments(fields),
+            await reader.readArguments(fields),
             isFixed: ValueType.isFixedClass(reader.element),
           ).write(),
         );

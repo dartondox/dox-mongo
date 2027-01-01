@@ -302,6 +302,156 @@ void main() {
     await Note().insertMany(<Note>[]);
   });
 
+  test('insertMany() that fails in part', () async {
+    Note old = Note();
+    await old.save();
+    List<Note> notes = <Note>[
+      Note()..rank = 1,
+      Note()..rank = 2,
+      Note()..id = old.id,
+      Note()..rank = 4,
+    ];
+    await expectLater(
+      Note().insertMany(notes),
+      throwsA(isA<MongoWriteException>()),
+    );
+    expect(
+      <bool>[for (Note note in notes) note.exists],
+      <bool>[true, true, false, false],
+    );
+    notes.first.rank = 10;
+    await notes.first.save();
+    expect((await Note().find(notes.first.id!))!.rank, 10);
+  });
+
+  test('insertMany() with an error in its second command', () async {
+    // one command has at most 100,000 documents
+    List<Note> notes = <Note>[
+      for (int i = 0; i < 100000; i++) Note(),
+      Note()..text = 'x' * (17 << 20),
+    ];
+    await expectLater(
+      Note().insertMany(notes),
+      throwsA(isA<MongoBulkException>()),
+    );
+    expect(notes[0].exists, isTrue);
+    expect(notes[99999].exists, isTrue);
+    expect(notes.last.exists, isFalse);
+  });
+
+  test('a field with a default that the document does not have', () async {
+    ObjectId id = ObjectId();
+    await Mongo.database()
+        .collection('posts')
+        .insertOne(BsonDocument()..setObjectId('_id', id));
+    Future<int> drafts() => Post()
+        .where(PostFields.id, id)
+        .where(PostFields.status, Status.draft)
+        .count();
+    Post post = (await Post().find(id))!;
+    expect(post.status, Status.draft);
+    expect(await drafts(), 0);
+    post.status = Status.draft;
+    await post.save();
+    expect(await drafts(), 1);
+    expect((await Post().find(id))!.isDirty(), isFalse);
+  });
+
+  test('save() of a document that is gone', () async {
+    Post post = Post()..title = 'a';
+    await post.save();
+    await Post().where(PostFields.id, post.id!).delete();
+    DateTime before = post.updatedAt!;
+    post.title = 'b';
+    await expectLater(
+      post.save(),
+      throwsA(
+        isA<ModelNotFoundException>().having(
+          (ModelNotFoundException e) => e.id,
+          'id',
+          '${post.id}',
+        ),
+      ),
+    );
+    expect(post.isDirty(), isTrue);
+    expect(post.updatedAt, before);
+  });
+
+  test('a saved model with another id, or none', () async {
+    Post other = Post()..title = 'other';
+    await other.save();
+    for (ObjectId? id in <ObjectId?>[null, other.id]) {
+      Post post = Post()..title = 'a';
+      await post.save();
+      post = (await Post().find(post.id!))!
+        ..title = 'b'
+        ..id = id;
+      Matcher error = throwsA(
+        isA<StateError>().having(
+          (StateError e) => e.message,
+          'message',
+          contains('The id of a saved model can not change'),
+        ),
+      );
+      await expectLater(post.save(), error);
+      await expectLater(
+        post.update(<Change<Post>>[PostFields.views.set(1)]),
+        error,
+      );
+      await expectLater(post.delete(), error);
+      await expectLater(post.forceDelete(), error);
+      await expectLater(post.restore(), error);
+      await expectLater(post.refresh(), error);
+    }
+    expect((await Post().find(other.id!))!.title, 'other');
+  });
+
+  test('conditions on a model count, for one call', () async {
+    Post post = Post()
+      ..title = 'a'
+      ..views = 1;
+    await post.save();
+    List<Change<Post>> change = <Change<Post>>[PostFields.views.increment()];
+    expect(await post.where(PostFields.views, 9).update(change), 0);
+    expect(post.views, 1);
+    expect(await post.where(PostFields.views, 1).update(change), 1);
+    expect(post.views, 2);
+    // the old condition is gone
+    expect(await post.update(change), 1);
+
+    expect(await post.where(PostFields.views, 9).delete(), 0);
+    expect(post.exists, isTrue);
+    expect(await post.where(PostFields.views, 9).forceDelete(), 0);
+    expect(await Post().find(post.id!), isNotNull);
+    // "or" does not go around the id
+    Post other = Post()..views = 3;
+    await other.save();
+    expect(
+      await post
+          .where(PostFields.views, 9)
+          .orWhere(PostFields.views, 3)
+          .delete(),
+      1,
+    );
+    expect(await Post().find(post.id!), isNull);
+    expect(await Post().find(other.id!), isNotNull);
+
+    Note note = Note()..rank = 1;
+    await note.save();
+    expect(await note.where(NoteFields.rank, 9).delete(), 0);
+    expect(note.trashed(), isFalse);
+    await note.delete();
+    expect(await note.where(NoteFields.rank, 9).restore(), 0);
+    expect(note.trashed(), isTrue);
+    expect(await note.where(NoteFields.rank, 1).restore(), 1);
+
+    Hooked hooked = Hooked()..name = 'a';
+    await hooked.save();
+    hooked.events.clear();
+    expect(await hooked.where(HookedFields.name, 'b').delete(), 0);
+    expect(hooked.events, <String>['deleting']);
+  });
+
   test('hooks', () async {
     Hooked model = Hooked()..name = ' a ';
     await model.save();

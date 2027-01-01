@@ -39,7 +39,7 @@ abstract class ${name}Generator extends Model<$name>
   bool get \$timestamps => $timestamps;
 
   @override
-  SavedValues \$snapshot() {
+  $_saved \$snapshot() {
     $name m = this as $name;
     return $_saved(${_changing.map(_copy).join(', ')});
   }
@@ -85,11 +85,14 @@ final class ${name}Codec implements BsonCodec<$name> {
   $name read(BsonReader reader) {
     final BsonFields names = _names;
     final $name m = $name();
+    ${_flags()}
     while (true) {
       switch (reader.nextField(names)) {
         ${_reads()}
         case BsonFields.end:
-          m.\$markSaved();
+          final $_saved saved = m.\$snapshot();
+          ${_missing()}
+          m.\$markSaved(saved);
           return m;
       }
     }
@@ -129,15 +132,31 @@ abstract final class ${name}Fields {
   static String _parameter(StoredField field) => 'this.${field.name}';
 
   static String _declaration(StoredField field) =>
-      '${field.code} ${field.name};\n';
+      '${field.type.code}? ${field.name};\n';
+
+  /// A field that can not be null has a default of the class. When the document
+  /// does not have it, `save()` must write it, or a query does not find it.
+  Iterable<int> get _withDefault => <int>[
+    for (int i = 0; i < fields.length; i++)
+      if (!fields[i].isNullable) i,
+  ];
+
+  String _flags() =>
+      <String>[for (int i in _withDefault) 'bool has$i = false;'].join('\n');
+
+  String _missing() => <String>[
+    for (int i in _withDefault) 'if (!has$i) saved.${fields[i].name} = null;',
+  ].join('\n');
 
   String _reads() {
     StringBuffer out = StringBuffer();
     for (int i = 0; i < fields.length; i++) {
       StoredField field = fields[i];
+      String read = 'm.${field.name} = ${FieldCode.read(field.type)};';
       out.write(
-        'case $i: if (!reader.isNull) '
-        'm.${field.name} = ${FieldCode.read(field.type)};\n',
+        field.isNullable
+            ? 'case $i: if (!reader.isNull) $read\n'
+            : 'case $i: if (!reader.isNull) { $read has$i = true; }\n',
       );
     }
     return out.toString();

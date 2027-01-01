@@ -20,7 +20,7 @@ abstract class AllTypesGenerator extends Model<AllTypes> {
   bool get $timestamps => false;
 
   @override
-  SavedValues $snapshot() {
+  _$AllTypesSaved $snapshot() {
     AllTypes m = this as AllTypes;
     return _$AllTypesSaved(
       m.isGood,
@@ -168,7 +168,7 @@ final class _$AllTypesSaved extends SavedValues {
   List<DateTime>? times;
   List<List<int>>? matrix;
   a.Author? writer;
-  int count2;
+  int? count2;
 }
 
 /// Reads and writes [AllTypes] as BSON.
@@ -191,6 +191,7 @@ final class AllTypesCodec implements BsonCodec<AllTypes> {
   AllTypes read(BsonReader reader) {
     final BsonFields names = _names;
     final AllTypes m = AllTypes();
+    bool has8 = false;
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -215,10 +216,15 @@ final class AllTypesCodec implements BsonCodec<AllTypes> {
           if (!reader.isNull)
             m.writer = const a.AuthorCodec().readValue(reader);
         case 8:
-          if (!reader.isNull) m.count2 = reader.readInt();
+          if (!reader.isNull) {
+            m.count2 = reader.readInt();
+            has8 = true;
+          }
 
         case BsonFields.end:
-          m.$markSaved();
+          final _$AllTypesSaved saved = m.$snapshot();
+          if (!has8) saved.count2 = null;
+          m.$markSaved(saved);
           return m;
       }
     }
@@ -289,7 +295,7 @@ abstract class NoteGenerator extends Model<Note> with SoftDeletes<Note> {
   bool get $timestamps => true;
 
   @override
-  SavedValues $snapshot() {
+  _$NoteSaved $snapshot() {
     Note m = this as Note;
     return _$NoteSaved(m.text, m.rank, m.createdAt, m.updatedAt, m.deletedAt);
   }
@@ -392,6 +398,7 @@ final class NoteCodec implements BsonCodec<Note> {
   Note read(BsonReader reader) {
     final BsonFields names = _names;
     final Note m = Note();
+
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -408,7 +415,9 @@ final class NoteCodec implements BsonCodec<Note> {
           if (!reader.isNull) m.deletedAt = reader.readDateTime();
 
         case BsonFields.end:
-          m.$markSaved();
+          final _$NoteSaved saved = m.$snapshot();
+
+          m.$markSaved(saved);
           return m;
       }
     }
@@ -459,7 +468,7 @@ abstract class HookedGenerator extends Model<Hooked> {
   bool get $timestamps => true;
 
   @override
-  SavedValues $snapshot() {
+  _$HookedSaved $snapshot() {
     Hooked m = this as Hooked;
     return _$HookedSaved(m.name, m.createdAt, m.updatedAt);
   }
@@ -538,6 +547,7 @@ final class HookedCodec implements BsonCodec<Hooked> {
   Hooked read(BsonReader reader) {
     final BsonFields names = _names;
     final Hooked m = Hooked();
+
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -550,7 +560,9 @@ final class HookedCodec implements BsonCodec<Hooked> {
           if (!reader.isNull) m.updatedAt = reader.readDateTime();
 
         case BsonFields.end:
-          m.$markSaved();
+          final _$HookedSaved saved = m.$snapshot();
+
+          m.$markSaved(saved);
           return m;
       }
     }
@@ -593,7 +605,7 @@ abstract class BagGenerator extends Model<Bag> {
   bool get $timestamps => true;
 
   @override
-  SavedValues $snapshot() {
+  _$BagSaved $snapshot() {
     Bag m = this as Bag;
     return _$BagSaved(
       const ListCodec<BsonDocument>(DocumentCodec()).copyOrNull(m.items),
@@ -680,6 +692,7 @@ final class BagCodec implements BsonCodec<Bag> {
   Bag read(BsonReader reader) {
     final BsonFields names = _names;
     final Bag m = Bag();
+
     while (true) {
       switch (reader.nextField(names)) {
         case 0:
@@ -694,7 +707,9 @@ final class BagCodec implements BsonCodec<Bag> {
           if (!reader.isNull) m.updatedAt = reader.readDateTime();
 
         case BsonFields.end:
-          m.$markSaved();
+          final _$BagSaved saved = m.$snapshot();
+
+          m.$markSaved(saved);
           return m;
       }
     }

@@ -1,4 +1,5 @@
 import 'package:analyzer/dart/ast/ast.dart';
+import 'package:analyzer/dart/ast/token.dart';
 import 'package:analyzer/dart/constant/value.dart';
 import 'package:analyzer/dart/element/element.dart';
 import 'package:analyzer/dart/element/type.dart';
@@ -109,6 +110,7 @@ final class ClassReader {
         DartObject? annotation = Annotations.fieldOf(field);
         if (annotation == null) continue;
         _checkModelField(field, taken);
+        await _checkInitializer(field);
         fields.add(_read(field, annotation));
       }
     }
@@ -147,7 +149,16 @@ final class ClassReader {
         !constructor.formalParameters.any(
           (FormalParameterElement each) => each.isRequired,
         );
-    if (isGood) return;
+    if (isGood) {
+      for (FormalParameterElement each in constructor.formalParameters) {
+        FieldElement? field = each is FieldFormalParameterElement
+            ? each.field
+            : null;
+        if (field == null || Annotations.fieldOf(field) == null) continue;
+        if (_hasDefault(each)) _checkDefault(field);
+      }
+      return;
+    }
     throw ModelError(
       'The @MongoModel() class $name needs a constructor with no required '
       'parameters: queries make objects with $name().',
@@ -171,11 +182,39 @@ final class ClassReader {
     if (field.isStatic) problem = 'can not be static';
     if (field.isFinal || field.isConst) problem = 'can not be final';
     if (!field.isOriginDeclaration) problem = 'must be a field, not a getter';
-    if (field.isLate && !field.hasInitializer) {
-      problem = 'can not be late: use a type with "?", or give it a value';
-    }
+    if (_isEmptyLate(field)) problem = _late;
     if (problem == null) return;
     throw ModelError('The @Field() "$name" $problem.', element: field);
+  }
+
+  static const String _late =
+      'can not be late: use a type with "?", or give it a value';
+
+  static bool _isEmptyLate(FieldElement field) =>
+      field.isLate && !field.hasInitializer;
+
+  /// An error when [field] can be null, and has another value in a new object.
+  Future<void> _checkInitializer(FieldElement field) async {
+    if (!field.hasInitializer) return;
+    AstNode? node = await _buildStep.resolver.astNodeFor(field.firstFragment);
+    Token? last = node?.endToken;
+    if (last?.lexeme == 'null' && last?.previous?.lexeme == '=') return;
+    _checkDefault(field);
+  }
+
+  static bool _hasDefault(FormalParameterElement parameter) =>
+      parameter.defaultValueCode != null &&
+      parameter.defaultValueCode != 'null';
+
+  /// A null is stored as no field. So the default would come back in its place.
+  void _checkDefault(FieldElement field) {
+    if (field.type.nullabilitySuffix != NullabilitySuffix.question) return;
+    throw ModelError(
+      'The field "${field.displayName}" can be null, and has a default: a null '
+      'that is saved would be the default after a read.',
+      hint: 'Remove the "?", or the default.',
+      element: field,
+    );
   }
 
   /// The members of the class that a model extends.
@@ -205,7 +244,7 @@ final class ClassReader {
 
   // ---- embedded ----
 
-  List<StoredField> readEmbedded() {
+  Future<List<StoredField>> readEmbedded() async {
     _checkClass('@Embedded()');
     List<StoredField> fields = <StoredField>[];
     for (FieldElement field in Annotations.embeddedFields(element)) {
@@ -217,6 +256,10 @@ final class ClassReader {
           element: field,
         );
       }
+      if (_isEmptyLate(field)) {
+        throw ModelError('The field "$name" $_late.', element: field);
+      }
+      await _checkInitializer(field);
       fields.add(_read(field, Annotations.fieldOf(field)));
     }
     if (fields.isEmpty) {
@@ -226,11 +269,31 @@ final class ClassReader {
       );
     }
     _checkNames(fields);
+    _checkJson(fields);
     return fields;
   }
 
+  /// The code of `@Serialize()` and `@Dto()` does not know `@Field()`.
+  void _checkJson(List<StoredField> fields) {
+    String? annotation = Annotations.jsonOf(element);
+    if (annotation == null) return;
+    for (StoredField field in fields) {
+      bool isRenamed = field.jsonKey != Names.snakeCase(field.name);
+      if (!field.isHidden && !isRenamed) continue;
+      throw ModelError(
+        'The field "${field.name}" of $name is '
+        '${field.isHidden ? 'hidden' : 'renamed'}, but $annotation writes it '
+        'to JSON as "${Names.snakeCase(field.name)}".',
+        hint:
+            'Remove $annotation, and return ${name}Codec().json(value) or '
+            '.jsonList(values).',
+        element: element.getField(field.name) ?? element,
+      );
+    }
+  }
+
   /// The constructor arguments for [fields]. The other fields are set after it.
-  List<Argument> readArguments(List<StoredField> fields) {
+  Future<List<Argument>> readArguments(List<StoredField> fields) async {
     ConstructorElement? constructor = element.unnamedConstructor;
     if (constructor == null) {
       throw ModelError(
@@ -252,11 +315,17 @@ final class ClassReader {
           element: parameter,
         );
       }
+      bool hasDefault = _hasDefault(parameter);
+      if (hasDefault && field.isNullable) {
+        for (FieldElement each in Annotations.embeddedFields(element)) {
+          if (each.displayName == field.name) _checkDefault(each);
+        }
+      }
       arguments.add(
         Argument(
           field,
           parameter.isNamed ? parameter.displayName : null,
-          parameter.defaultValueCode,
+          hasDefault ? await _defaultCode(parameter) : null,
         ),
       );
     }
@@ -271,6 +340,44 @@ final class ClassReader {
       }
     }
     return arguments;
+  }
+
+  /// The default of [parameter] as code for outside of the class: there
+  /// `defaultMax` must be `Item.defaultMax`.
+  Future<String> _defaultCode(FormalParameterElement parameter) async {
+    String code = parameter.defaultValueCode!;
+    AstNode? node = await _buildStep.resolver.astNodeFor(
+      parameter.firstFragment,
+    );
+    FormalParameterDefaultClause? clause = node is FormalParameter
+        ? node.defaultClause
+        : null;
+    if (clause == null) return code;
+    StringBuffer out = StringBuffer();
+    Token token = clause.separator.next!;
+    while (true) {
+      if (_isStaticName(token)) out.write('$name.');
+      out.write(token.lexeme);
+      if (token == clause.endToken) return '$out';
+      Token next = token.next!;
+      // a space in a text with ${} would change it
+      if (next.offset > token.end) out.write(' ');
+      token = next;
+    }
+  }
+
+  // ponytail: reads names, not what they mean. A static name as the second or a
+  // later key of a map is taken for a named argument, and does not compile.
+  bool _isStaticName(Token token) {
+    if (!token.isIdentifier) return false;
+    String before = token.previous?.lexeme ?? '';
+    if (before == '.' || before == '?.') return false;
+    bool isArgumentName =
+        token.next?.lexeme == ':' && (before == '(' || before == ',');
+    if (isArgumentName) return false;
+    String text = token.lexeme;
+    return (element.getField(text)?.isStatic ?? false) ||
+        (element.getMethod(text)?.isStatic ?? false);
   }
 
   // ---- both ----
