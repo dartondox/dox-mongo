@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.2
 
 - Get the changes of a collection, a database or all databases with `watch()`. The `MongoChangeStream` gives typed events. It continues automatically after a connection error or a change of the primary.
 - To continue after a restart of the app, give the `resumeToken` of the stream to the next `watch()`.

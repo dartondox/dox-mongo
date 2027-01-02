@@ -53,7 +53,7 @@ final class Handshake {
   Handshake(this._settings);
 
   /// The version in the pubspec. The server writes it in its log.
-  static const String version = '0.1.0-alpha.1';
+  static const String version = '0.1.0-alpha.2';
 
   final MongoSettings _settings;
   late final MongoCredential? _credential = _settings.credential;

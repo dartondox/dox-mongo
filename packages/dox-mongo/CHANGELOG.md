@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.2
 
 - Get the changes of a model with `watch()`, for example `Post().watch()`. Each event has the model and its `id`.
 - Run code after the commit of a transaction with `Mongo.afterCommit()`. If the transaction stops, the code does not run.

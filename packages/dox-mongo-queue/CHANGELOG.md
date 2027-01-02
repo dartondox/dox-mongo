@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.1
 
 - First version.
 - The `mongo` driver keeps the jobs and the failed jobs of `dox_queue` in MongoDB.
