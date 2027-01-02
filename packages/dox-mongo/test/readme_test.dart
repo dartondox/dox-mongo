@@ -121,6 +121,15 @@ void main() {
     expect((await Post().find(post.id!))?.views, 11);
     expect(await Note().count(), 2);
 
+    List<String?> sent = <String?>[];
+    void sendEmail(Note note) => sent.add(note.text);
+    await Mongo.transaction(() async {
+      Note note = Note()..text = 'Hello is popular';
+      await note.save();
+      await Mongo.afterCommit(() => sendEmail(note));
+    });
+    expect(sent, <String>['Hello is popular']);
+
     await post.delete();
     await Post().where(PostFields.title, 'Hello').delete();
     expect(await Post().count(), 0);

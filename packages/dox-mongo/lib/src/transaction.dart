@@ -30,6 +30,11 @@ final class TransactionRun {
 
   final List<ModelUndo> _undo = <ModelUndo>[];
 
+  bool _isCommitted = false;
+
+  /// Those of `Mongo.afterCommit()`. Null: there are none, as in most runs.
+  List<FutureOr<void> Function()>? _callbacks;
+
   static const Symbol _key = #doxMongoTransactions;
 
   /// The run for a query on [connection] that starts here. Null: there is none.
@@ -102,6 +107,11 @@ final class TransactionRun {
         );
       }
       check();
+      // The body ended the transaction by itself. This throws after an abort:
+      // the callbacks must not run then. A second commit changes nothing.
+      if (_callbacks != null && !session.isInTransaction) {
+        await session.commitTransaction();
+      }
       return result;
     } on Object catch (e, stack) {
       // Only the outer body can help then. With the label, the driver would
@@ -150,9 +160,62 @@ final class TransactionRun {
 
   void onUndo(ModelUndo undo) => _undo.add(undo);
 
-  /// It is committed. A timer that the body started can keep this object, and
-  /// must not keep the models.
-  void committed() => _undo.clear();
+  /// Runs [callback] after the commit, and never after an abort.
+  ///
+  /// A call can come late, from code that the body did not await. After the
+  /// commit the callback then runs at once, outside of the transaction.
+  Future<void> afterCommit(FutureOr<void> Function() callback) async {
+    if (!_isCommitted) {
+      (_callbacks ??= <FutureOr<void> Function()>[]).add(callback);
+      return;
+    }
+    await runZoned<FutureOr<void>>(
+      callback,
+      zoneValues: <Symbol, Map<String, TransactionRun>>{
+        _key: <String, TransactionRun>{
+          for (MapEntry<String, TransactionRun> run in _all()!.entries)
+            if (!run.value._isCommitted) run.key: run.value,
+        },
+      },
+    );
+  }
+
+  /// It is committed. Gives the end of the callbacks, or null when there are
+  /// none. Call it outside of the zone of the transaction: they run where this
+  /// is called.
+  ///
+  /// A timer that the body started can keep this object, and must not keep the
+  /// models and the callbacks.
+  Future<void>? committed() {
+    _isCommitted = true;
+    _undo.clear();
+    List<FutureOr<void> Function()>? callbacks = _callbacks;
+    _callbacks = null;
+    return callbacks == null ? null : _runAll(callbacks);
+  }
+
+  /// One after the other. All of them run, and then the first error comes out.
+  static Future<void> _runAll(List<FutureOr<void> Function()> callbacks) async {
+    (Object, StackTrace)? failure;
+    for (FutureOr<void> Function() callback in callbacks) {
+      try {
+        await callback();
+      } on Object catch (e, stack) {
+        failure ??= (e, stack);
+      }
+    }
+    if (failure case (Object error, StackTrace stack)) {
+      // With the label, a transaction around this one would run its body again,
+      // and so also the one that is committed.
+      if (error is MongoException && error.hasLabel(MongoException.transient)) {
+        error = error.relabeled(<String>[
+          for (String label in error.labels)
+            if (label != MongoException.transient) label,
+        ]);
+      }
+      Error.throwWithStackTrace(error, stack);
+    }
+  }
 
   /// Nothing of this run is in the database.
   void undo() {
@@ -160,5 +223,6 @@ final class TransactionRun {
       undo.undo();
     }
     _undo.clear();
+    _callbacks = null;
   }
 }

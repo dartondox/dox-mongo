@@ -114,11 +114,40 @@ You do not have to set `afterCommit`. A batch and a chain are also a part of the
 
 In a transaction, `await` each dispatch alone. Do not put a dispatch in one `Future.wait` with model queries.
 
-The job is a part of the transaction only when the queue and the transaction use the same MongoDB connection. If they do not, dispatch the job after the transaction.
+### If a queue cannot be a part of the transaction
 
-If one of your queue connections uses a different driver, `afterCommit: true` throws a `StateError` in a transaction. Then set `afterCommit: false` on the dispatch. This is safe for a `mongo` queue, because its jobs are always a part of the transaction.
+The job is a part of the transaction only when the queue uses the `mongo` driver and the MongoDB connection of the transaction. For all other queues, set `afterCommit: true`. The queue then gets the job after the commit:
 
-Dispatch a `ShouldBeUnique` job after the transaction. In a transaction, it throws a `StateError`.
+```dart
+await SendWelcomeEmail(email: email)
+    .dispatch(connection: 'redis', afterCommit: true);
+```
+
+This is possible in a transaction of the default MongoDB connection, or of a connection that one of your `mongo` queues uses. For a transaction of a different connection, use `Mongo.afterCommit()`:
+
+```dart
+await Mongo.afterCommit(
+  () => SendWelcomeEmail(email: email).dispatch(),
+  connection: 'name',
+);
+```
+
+A job that waits for the commit is only in memory. If the app crashes immediately after the commit, the job is lost. Thus, do not set `afterCommit: true` for a job that can be a part of the transaction.
+
+### Dispatch a unique job
+
+A `ShouldBeUnique` job has a lock in the cache, and the lock cannot be a part of the transaction. Dispatch the job after the commit:
+
+```dart
+await Mongo.transaction(() async {
+  await order.save();
+  await Mongo.afterCommit(() => SendInvoice(order.id!).dispatch());
+});
+```
+
+If the transaction uses a different connection, add its name: `Mongo.afterCommit(callback, connection: 'name')`.
+
+A `mongo` queue throws a `StateError` if it must write a unique job as a part of the transaction.
 
 ## Use another MongoDB connection
 
@@ -132,7 +161,7 @@ QueueConfig queueConfig = QueueConfig(
 );
 ```
 
-A job is then a part of a transaction only if the transaction uses the same connection: `Mongo.transaction(body, connection: 'jobs')`. For all other transactions, dispatch the job after the transaction.
+A job is then a part of a transaction only if the transaction uses the same connection: `Mongo.transaction(body, connection: 'jobs')`. In a transaction of the default connection, set `afterCommit: true`.
 
 If you have two queue connections, give each one its own database. Queue connections with the same database share their jobs.
 

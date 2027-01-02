@@ -17,9 +17,19 @@ class UniqueEmail extends DoxJob with ShouldBeUnique {
   static DoxJob decode(Map<String, Object?> data) => UniqueEmail();
 }
 
-const JobRegistry registry = JobRegistry(<JobCodec>[
-  JobCodec('UniqueEmail', UniqueEmail, UniqueEmail.encode, UniqueEmail.decode),
+final JobRegistry registry = JobRegistry(<JobCodec>[
+  ...jobRegistry.codecs,
+  const JobCodec(
+    'UniqueEmail',
+    UniqueEmail,
+    UniqueEmail.encode,
+    UniqueEmail.decode,
+  ),
 ]);
+
+final Matcher throwsStop = throwsA(
+  isA<StateError>().having((StateError e) => e.message, 'message', 'stop'),
+);
 
 final TestStore set = testStores.last;
 
@@ -128,7 +138,12 @@ void main() {
             isA<StateError>().having(
               (StateError e) => e.message,
               'message',
-              contains('ShouldBeUnique'),
+              allOf(
+                contains('ShouldBeUnique'),
+                contains(
+                  "Mongo.afterCommit(() => job.dispatch(), connection: 'set')",
+                ),
+              ),
             ),
           ),
         );
@@ -237,13 +252,15 @@ void main() {
         connections: <String, QueueConfig>{'r': QueueConfig(driver: 'redis')},
       ),
     );
-    await expectLater(
-      _transaction(() => SendWelcomeEmail(userId: 1).dispatch()),
-      throwsStateError,
-    );
     await _transaction(() async {
       await SendWelcomeEmail(userId: 1).dispatch(afterCommit: false);
       expect(await Queue.driver.pop('default'), isNull);
+      expect(
+        await set
+            .collection('jobs')
+            .countDocuments(BsonDocument(), session: Mongo.session(set.name)),
+        1,
+      );
     });
     expect(await _count('jobs'), 1);
   });
@@ -256,32 +273,237 @@ void main() {
     fake.assertPushed<SendWelcomeEmail>();
   });
 
-  test('a queue that can not join the transaction throws', () async {
-    for (QueueConfig config in <QueueConfig>[
-      // sync would run the job before the commit
-      QueueConfig(jobs: jobRegistry, connection: set.name),
-      // the jobs are on another server
-      QueueConfig(
-        driver: 'mongo',
-        jobs: jobRegistry,
-        connection: set.name,
-        connections: <String, QueueConfig>{
-          'other': QueueConfig(
-            driver: 'mongo',
-            connection: testStores.first.name,
-          ),
-        },
-      ),
-    ]) {
-      Queue.configure(config);
-      await expectLater(
-        _transaction(
-          () => SendWelcomeEmail(userId: 1).dispatch(afterCommit: true),
+  group('with a queue that can not join, a job waits for the commit:', () {
+    TestStore alone = testStores.first;
+
+    /// The main queue is in the connection of the transaction, `sync` runs its
+    /// jobs in the push, and `alone` is on another server.
+    setUp(() async {
+      await alone.reset();
+      Queue.configure(
+        QueueConfig(
+          driver: 'mongo',
+          jobs: registry,
+          connection: set.name,
+          afterCommit: true,
+          connections: <String, QueueConfig>{
+            'sync': QueueConfig(),
+            'alone': QueueConfig(driver: 'mongo', connection: alone.name),
+          },
         ),
-        throwsStateError,
+      );
+    });
+
+    Future<int> countAlone() =>
+        alone.collection('jobs').countDocuments(BsonDocument());
+
+    /// One job for each queue.
+    Future<void> dispatchAll(int userId) async {
+      for (String? queue in <String?>[null, 'sync', 'alone']) {
+        String id = await SendWelcomeEmail(userId: userId)
+            .dispatch(connection: queue);
+        expect(id, isNotEmpty);
+      }
+      expect(JobLog.handled, isEmpty);
+      expect(await countAlone(), 0);
+    }
+
+    test('a commit', () async {
+      await _transaction(() => dispatchAll(1));
+      expect(JobLog.handled, <String>['welcome 1']);
+      expect(await _count('jobs'), 1);
+      expect(await countAlone(), 1);
+    });
+
+    test('an abort drops the jobs', () async {
+      await expectLater(
+        _transaction(() async {
+          await dispatchAll(1);
+          throw StateError('stop');
+        }),
+        throwsStop,
       );
       expect(JobLog.handled, isEmpty);
       expect(await _count('jobs'), 0);
+      expect(await countAlone(), 0);
+    });
+
+    test('a body that runs two times pushes each job one time', () async {
+      int runs = 0;
+      await SendWelcomeEmail(userId: 0).dispatch();
+      await set.failTransactionOf('insert');
+      await _transaction(() async {
+        await dispatchAll(++runs);
+        await set
+            .collection('job_batches')
+            .insertOne(
+              BsonDocument()..setString('_id', 'x'),
+              session: Mongo.session(set.name),
+            );
+      });
+      expect(runs, 2);
+      expect(JobLog.handled, <String>['welcome 2']);
+      expect(await _count('jobs'), 2);
+      expect(await countAlone(), 1);
+    });
+
+    test('a batch', () async {
+      Batch batch = await _transaction(() async {
+        Batch batch = await Queue.batch(<DoxJob>[
+          SendWelcomeEmail(userId: 1),
+          SendWelcomeEmail(userId: 2),
+        ]).dispatch(connection: 'sync');
+        expect(JobLog.handled, isEmpty);
+        return batch;
+      });
+      expect(JobLog.handled, <String>['welcome 1', 'welcome 2']);
+      expect((await Queue.findBatch(batch.id))?.finished, isTrue);
+    });
+
+    test('a unique job takes its lock after the commit', () async {
+      for (String? queue in <String?>[null, 'alone']) {
+        await expectLater(
+          _transaction(() async {
+            await UniqueEmail().dispatch(connection: queue);
+            throw StateError('stop');
+          }),
+          throwsStop,
+        );
+        int runs = 0;
+        await _transaction(() async {
+          await UniqueEmail().dispatch(connection: queue);
+          if (++runs == 1) {
+            throw const MongoException(
+              'again',
+              labels: <String>[MongoException.transient],
+            );
+          }
+        });
+        expect(runs, 2);
+        // the lock is there now, until the job is done
+        expect(await UniqueEmail().dispatch(connection: queue), isEmpty);
+        await Worker(
+          driver: Queue.driverOf(queue),
+          jobs: registry,
+          options: const WorkerOptions(stopWhenEmpty: true),
+        ).run();
+      }
+      expect(await UniqueEmail().dispatch(), isNotEmpty);
+      expect(await _count('jobs'), 1);
+      expect(await countAlone(), 0);
+    });
+
+    test('with two transactions, for the last commit', () async {
+      // the default connection is another database on the same server
+      Mongo.open(MongoConfig(url: '${testUrls[set.name]}2'));
+      Future<void> both({required bool outerIsDefault, bool fails = false}) {
+        String outer = outerIsDefault ? Mongo.defaultName : set.name;
+        String inner = outerIsDefault ? set.name : Mongo.defaultName;
+        return Mongo.transaction(() async {
+          try {
+            await Mongo.transaction(() async {
+              await SendWelcomeEmail(userId: 1).dispatch(connection: 'sync');
+              if (fails) throw StateError('stop');
+            }, connection: inner);
+          } on StateError {
+            // only the inner one aborts
+          }
+          expect(JobLog.handled, isEmpty);
+        }, connection: outer);
+      }
+
+      for (bool outerIsDefault in <bool>[true, false]) {
+        await both(outerIsDefault: outerIsDefault, fails: true);
+        expect(JobLog.handled, isEmpty);
+        await both(outerIsDefault: outerIsDefault);
+        expect(JobLog.handled, <String>['welcome 1']);
+        JobLog.clear();
+      }
+    });
+  });
+
+  group('a transaction on the connection of a second queue:', () {
+    /// Another database on the same server.
+    const String second = 'second';
+
+    setUp(() async {
+      Mongo.open(MongoConfig(url: '${testUrls[set.name]}3', name: second));
+      await Mongo.database(second)
+          .collection('jobs')
+          .deleteMany(BsonDocument());
+      Queue.configure(
+        QueueConfig(
+          driver: 'mongo',
+          jobs: registry,
+          connection: set.name,
+          afterCommit: true,
+          connections: <String, QueueConfig>{
+            'sync': QueueConfig(),
+            'second': QueueConfig(driver: 'mongo', connection: second),
+            // no such MongoDB connection, and nobody uses it
+            'closed': QueueConfig(driver: 'mongo', connection: 'missing'),
+          },
+        ),
+      );
+    });
+
+    Future<int> countSecond() =>
+        Mongo.database(second)
+            .collection('jobs')
+            .countDocuments(BsonDocument());
+
+    for (String? queue in <String?>[null, 'sync', 'second']) {
+      test('a job for the queue ${queue ?? 'main'}', () async {
+        Future<void> dispatch({required bool fails}) =>
+            Mongo.transaction(() async {
+              await SendWelcomeEmail(userId: 1).dispatch(connection: queue);
+              expect(JobLog.handled, isEmpty);
+              expect(await _count('jobs') + await countSecond(), 0);
+              if (fails) throw StateError('stop');
+            }, connection: second);
+
+        await expectLater(dispatch(fails: true), throwsStop);
+        expect(JobLog.handled, isEmpty);
+        expect(await _count('jobs') + await countSecond(), 0);
+
+        // also in another one that is committed
+        await _transaction(
+          () => expectLater(dispatch(fails: true), throwsStop),
+        );
+        expect(JobLog.handled, isEmpty);
+        expect(await _count('jobs') + await countSecond(), 0);
+
+        await dispatch(fails: false);
+        expect(JobLog.handled, hasLength(queue == 'sync' ? 1 : 0));
+        expect(await _count('jobs'), queue == null ? 1 : 0);
+        expect(await countSecond(), queue == 'second' ? 1 : 0);
+      });
     }
+  });
+
+  test('a unique job in Mongo.afterCommit()', () async {
+    Queue.configure(_config(jobs: registry, afterCommit: true));
+    Future<void> dispatch() =>
+        Mongo.afterCommit(() => UniqueEmail().dispatch(), connection: set.name);
+    await expectLater(
+      _transaction(() async {
+        await dispatch();
+        throw StateError('stop');
+      }),
+      throwsStop,
+    );
+    int runs = 0;
+    await _transaction(() async {
+      await dispatch();
+      if (++runs == 1) {
+        throw const MongoException(
+          'again',
+          labels: <String>[MongoException.transient],
+        );
+      }
+    });
+    expect(runs, 2);
+    expect(await _count('jobs'), 1);
+    expect(await UniqueEmail().dispatch(), isEmpty);
   });
 }
