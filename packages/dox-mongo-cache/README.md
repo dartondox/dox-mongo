@@ -12,7 +12,7 @@ dart pub add dox_mongo_cache dox_mongo
 
 ## Set up the store
 
-Register the driver in the provider that opens the MongoDB connection:
+Register the driver in the provider that opens the MongoDB connection. The [dox_mongo README](https://pub.dev/packages/dox_mongo) shows how to write `mongoConfig`:
 
 ```dart
 import 'package:dox_core/dox_core.dart';
