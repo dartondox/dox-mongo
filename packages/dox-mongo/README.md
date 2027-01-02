@@ -312,10 +312,31 @@ All model queries in the function are a part of the transaction, also the querie
 - If the function throws an error, MongoDB keeps no writes, and you get the same error.
 - If a query or an inner transaction fails, the full transaction stops, also when you catch the error.
 - Write `await` before each query. A query that starts after the end of the function throws an error.
-- Your function can run more than one time. For example, this occurs when a different transaction changed the same document. Thus, do not send an email or change a variable of your app in the function.
+- Your function can run more than one time. For example, this occurs when a different transaction changed the same document. Thus, do not send an email or change a variable of your app in the function. Use `Mongo.afterCommit()` for that.
 - Read a model in the function before you calculate with its values, or use `increment()`. If you read it before the function, a second run adds the 10 views again.
 
 When a transaction stops, the models that it saved or deleted get their old state back. Thus you can save them again.
+
+### Run code after the commit
+
+Use `Mongo.afterCommit()` for work that must occur only if the transaction is successful, for example to send an email:
+
+```dart
+await Mongo.transaction(() async {
+  Note note = Note()..text = 'Hello is popular';
+  await note.save();
+  await Mongo.afterCommit(() => sendEmail(note));
+});
+```
+
+- The callbacks run in sequence after the commit. `Mongo.transaction()` waits for them.
+- If the transaction stops, no callback runs. If the function runs again, only the callbacks of the last run apply.
+- In an inner transaction, a callback waits for the commit of the outer transaction.
+- Queries in a callback are not a part of the transaction.
+- If a callback throws an error, the writes stay in the database and the other callbacks run. Then `Mongo.transaction()` throws the first error.
+- Out of a transaction, the callback runs immediately.
+
+For a different connection, use `Mongo.afterCommit(callback, connection: 'name')`.
 
 ## Get changes as they occur
 

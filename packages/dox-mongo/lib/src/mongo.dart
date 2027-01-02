@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dox_mongo/src/transaction.dart';
 import 'package:dox_mongo_driver/dox_mongo_driver.dart';
 
@@ -92,8 +94,8 @@ abstract final class Mongo {
   /// transaction already.
   ///
   /// [body] can run more than once, eg. when another transaction changed the
-  /// same document. So it must change nothing outside of the database. And read
-  /// a model in [body] before you calculate with its values, or use
+  /// same document. So it must change nothing outside of the database: use
+  /// [afterCommit] for that. And read a model in [body] before you calculate with its values, or use
   /// `increment()`: with a model from outside, a second run calculates with the
   /// result of the first one.
   ///
@@ -118,8 +120,9 @@ abstract final class Mongo {
     TransactionRun? outer = TransactionRun.of(connection);
     if (outer != null) return outer.join(body);
     TransactionRun? run;
+    R result;
     try {
-      R result = await client(connection).transaction<R>(
+      result = await client(connection).transaction<R>(
         (MongoSession session) {
           run?.undo();
           return (run = TransactionRun(connection, session)).run(body);
@@ -128,12 +131,53 @@ abstract final class Mongo {
         writeConcern: writeConcern,
         maxCommitTime: maxCommitTime,
       );
-      run?.committed();
-      return result;
     } on Object {
       run?.undo();
       rethrow;
     }
+    // not in the try: an error of a callback changes nothing of the commit
+    if (run?.committed() case Future<void> callbacks) await callbacks;
+    return result;
+  }
+
+  /// Runs [callback] after the [transaction] of [connection] is committed, eg.
+  /// to send an email about what it saved. Outside of a transaction it runs at
+  /// once.
+  ///
+  /// ```dart
+  /// await Mongo.transaction(() async {
+  ///   User user = User()..email = email;
+  ///   await user.save();
+  ///   await Mongo.afterCommit(() => sendWelcomeMail(user));
+  /// });
+  /// ```
+  ///
+  /// In a transaction inside of another one, it waits for the outer one. An
+  /// abort drops the callback. When the body runs again, only the callbacks of
+  /// the last run count.
+  ///
+  /// The callbacks run one after the other, in the order of the calls, and
+  /// [transaction] waits for them. They are not a part of the transaction any
+  /// more: their queries come into effect at once, and [session] is null.
+  ///
+  /// An error of a callback does not undo the commit, and the other callbacks
+  /// still run. Then the first error comes out of [transaction].
+  ///
+  /// A call from code that the body did not await can come after the end. It
+  /// runs the callback at once when the transaction was committed, and drops it
+  /// after an abort.
+  ///
+  /// The callbacks are only in memory: a crash right after the commit loses
+  /// them.
+  static Future<void> afterCommit(
+    FutureOr<void> Function() callback, {
+    String connection = defaultName,
+  }) async {
+    TransactionRun? run = TransactionRun.of(connection);
+    if (run != null) return run.afterCommit(callback);
+    // a wrong name must not run it too early
+    _find(connection);
+    await callback();
   }
 
   /// The session of the [transaction] that this code runs in, or null. Give it

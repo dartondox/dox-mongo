@@ -101,12 +101,16 @@ class MongoQueueDriver extends QueueDriver implements MultiQueuePop, BulkPush {
   /// The lock of a unique job is in the cache, which knows nothing of the
   /// transaction. After an abort it would stay, and when the body runs again,
   /// the job would be skipped.
+  ///
+  /// This is too late to wait for the commit: dox_queue took the lock already.
+  /// With [MongoTransactions] it is the same, as dox_queue does not tell it
+  /// that the job is unique.
   static void _checkUnique(JobPayload payload) {
     if (payload.unique == null) return;
     throw StateError(
-      '${payload.job} is a ShouldBeUnique job. Dispatch it after '
-      'Mongo.transaction(), not in it: its lock can not be a part of the '
-      'transaction.',
+      '${payload.job} is a ShouldBeUnique job. Its lock can not be a part of '
+      'Mongo.transaction(). Dispatch it after the commit: '
+      'Mongo.afterCommit(() => job.dispatch()).',
     );
   }
 
