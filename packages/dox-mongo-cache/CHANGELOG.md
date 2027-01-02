@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.1
 
 - First version.
 - `MongoCacheDriver` is a store for `dox_cache`. It keeps cache items, locks and sessions in a MongoDB collection.

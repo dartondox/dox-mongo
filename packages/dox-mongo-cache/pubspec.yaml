@@ -1,6 +1,6 @@
 name: dox_mongo_cache
 description: A MongoDB cache store for dox_cache. Shares cache, locks and sessions between servers through the MongoDB connection of your Dox app.
-version: 0.0.1
+version: 0.1.0-alpha.1
 repository: https://github.com/dartondox/dox-mongo
 homepage: https://dartondox.dev
 
@@ -11,7 +11,7 @@ resolution: workspace
 dependencies:
   dox_cache: ^3.3.0
   dox_convert: ^0.1.0
-  dox_mongo: ^0.1.0-alpha.1
+  dox_mongo: ^0.1.0-alpha.2
 
 dev_dependencies:
   dox_core: ^3.3.0

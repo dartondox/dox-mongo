@@ -1,6 +1,6 @@
 name: dox_mongo_queue
 description: "The MongoDB driver for dox_queue: jobs, failed jobs and batches in your MongoDB database, and jobs that are a part of a transaction."
-version: 0.0.1
+version: 0.1.0-alpha.1
 repository: https://github.com/dartondox/dox-mongo
 homepage: https://dartondox.dev
 
@@ -10,7 +10,7 @@ resolution: workspace
 
 dependencies:
   dox_convert: ^0.1.0
-  dox_mongo: ^0.1.0-alpha.1
+  dox_mongo: ^0.1.0-alpha.2
   dox_queue: ^3.3.0
 
 dev_dependencies:
