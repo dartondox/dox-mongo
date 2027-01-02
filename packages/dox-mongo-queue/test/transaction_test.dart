@@ -138,7 +138,12 @@ void main() {
             isA<StateError>().having(
               (StateError e) => e.message,
               'message',
-              allOf(contains('ShouldBeUnique'), contains('Mongo.afterCommit(')),
+              allOf(
+                contains('ShouldBeUnique'),
+                contains(
+                  "Mongo.afterCommit(() => job.dispatch(), connection: 'set')",
+                ),
+              ),
             ),
           ),
         );
@@ -415,6 +420,65 @@ void main() {
         JobLog.clear();
       }
     });
+  });
+
+  group('a transaction on the connection of a second queue:', () {
+    /// Another database on the same server.
+    const String second = 'second';
+
+    setUp(() async {
+      Mongo.open(MongoConfig(url: '${testUrls[set.name]}3', name: second));
+      await Mongo.database(second)
+          .collection('jobs')
+          .deleteMany(BsonDocument());
+      Queue.configure(
+        QueueConfig(
+          driver: 'mongo',
+          jobs: registry,
+          connection: set.name,
+          afterCommit: true,
+          connections: <String, QueueConfig>{
+            'sync': QueueConfig(),
+            'second': QueueConfig(driver: 'mongo', connection: second),
+            // no such MongoDB connection, and nobody uses it
+            'closed': QueueConfig(driver: 'mongo', connection: 'missing'),
+          },
+        ),
+      );
+    });
+
+    Future<int> countSecond() =>
+        Mongo.database(second)
+            .collection('jobs')
+            .countDocuments(BsonDocument());
+
+    for (String? queue in <String?>[null, 'sync', 'second']) {
+      test('a job for the queue ${queue ?? 'main'}', () async {
+        Future<void> dispatch({required bool fails}) =>
+            Mongo.transaction(() async {
+              await SendWelcomeEmail(userId: 1).dispatch(connection: queue);
+              expect(JobLog.handled, isEmpty);
+              expect(await _count('jobs') + await countSecond(), 0);
+              if (fails) throw StateError('stop');
+            }, connection: second);
+
+        await expectLater(dispatch(fails: true), throwsStop);
+        expect(JobLog.handled, isEmpty);
+        expect(await _count('jobs') + await countSecond(), 0);
+
+        // also in another one that is committed
+        await _transaction(
+          () => expectLater(dispatch(fails: true), throwsStop),
+        );
+        expect(JobLog.handled, isEmpty);
+        expect(await _count('jobs') + await countSecond(), 0);
+
+        await dispatch(fails: false);
+        expect(JobLog.handled, hasLength(queue == 'sync' ? 1 : 0));
+        expect(await _count('jobs'), queue == null ? 1 : 0);
+        expect(await countSecond(), queue == 'second' ? 1 : 0);
+      });
+    }
   });
 
   test('a unique job in Mongo.afterCommit()', () async {

@@ -17,7 +17,7 @@ final Matcher throwsStop = throwsA(isA<Stop>());
 
 const MongoException again = MongoException(
   'again',
-  labels: <String>[MongoException.transient],
+  labels: <String>[MongoException.transient, 'Other'],
 );
 
 Post titled(String title, {String? connection}) {
@@ -269,7 +269,9 @@ void main() {
         throwsA(
           isA<MongoException>()
               .having((MongoException e) => e.message, 'message', 'again')
-              .having((MongoException e) => e.labels, 'labels', isEmpty),
+              .having((MongoException e) => e.labels, 'labels', <String>[
+                'Other',
+              ]),
         ),
       );
       expect(runs, 1);

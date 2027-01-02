@@ -123,7 +123,7 @@ await SendWelcomeEmail(email: email)
     .dispatch(connection: 'redis', afterCommit: true);
 ```
 
-This is possible in a transaction of the default MongoDB connection, or of the connection in your queue config. For a transaction of a different connection, use `Mongo.afterCommit()`:
+This is possible in a transaction of the default MongoDB connection, or of a connection that one of your `mongo` queues uses. For a transaction of a different connection, use `Mongo.afterCommit()`:
 
 ```dart
 await Mongo.afterCommit(
@@ -145,7 +145,9 @@ await Mongo.transaction(() async {
 });
 ```
 
-If you dispatch a unique job directly in the transaction, a `mongo` queue on the same connection throws a `StateError`.
+If the transaction uses a different connection, add its name: `Mongo.afterCommit(callback, connection: 'name')`.
+
+A `mongo` queue throws a `StateError` if it must write a unique job as a part of the transaction.
 
 ## Use another MongoDB connection
 

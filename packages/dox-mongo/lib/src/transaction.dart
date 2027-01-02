@@ -208,7 +208,10 @@ final class TransactionRun {
       // With the label, a transaction around this one would run its body again,
       // and so also the one that is committed.
       if (error is MongoException && error.hasLabel(MongoException.transient)) {
-        error = error.relabeled(const <String>[]);
+        error = error.relabeled(<String>[
+          for (String label in error.labels)
+            if (label != MongoException.transient) label,
+        ]);
       }
       Error.throwWithStackTrace(error, stack);
     }

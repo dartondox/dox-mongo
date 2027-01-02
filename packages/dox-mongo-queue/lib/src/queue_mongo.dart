@@ -32,19 +32,25 @@ class QueueMongo {
 class MongoTransactions implements QueueTransactions {
   const MongoTransactions();
 
-  /// True in a transaction of the default MongoDB connection, or of the one of
-  /// `QueueConfig.connection`.
+  /// True in a transaction of the default MongoDB connection, of the one of
+  /// `QueueConfig.connection`, or of the one of another mongo queue in
+  /// `QueueConfig.connections`.
   @override
   bool get inTransaction => _open().isNotEmpty;
 
   /// The connections of [inTransaction] that have a transaction here.
-  static List<String> _open() => <String>[
-    for (String name in <String>{
-      Mongo.defaultName,
-      Queue.config.connection ?? Mongo.defaultName,
-    })
-      if (_isOpen(name)) name,
-  ];
+  static List<String> _open() {
+    QueueConfig main = Queue.config;
+    return <String>[
+      for (String name in <String>{
+        Mongo.defaultName,
+        ?main.connection,
+        for (QueueConfig queue in main.connections.values)
+          if (queue.driver == MongoQueueDriver.driverName) ?queue.connection,
+      })
+        if (_isOpen(name)) name,
+    ];
+  }
 
   static bool _isOpen(String? connection) =>
       Mongo.session(connection ?? Mongo.defaultName) != null;

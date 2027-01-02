@@ -89,7 +89,7 @@ class MongoQueueDriver extends QueueDriver implements MultiQueuePop, BulkPush {
     Duration delay = Duration.zero,
   }) async {
     MongoSession? session = Mongo.session(connection);
-    if (session != null) _checkUnique(payload);
+    if (session != null) _checkUnique(payload, connection);
     MongoCollection<BsonDocument> jobs = await _jobs();
     BsonDocument document = _document(payload, QueueDriver.now(), delay);
     await SessionLine.run(
@@ -105,12 +105,15 @@ class MongoQueueDriver extends QueueDriver implements MultiQueuePop, BulkPush {
   /// This is too late to wait for the commit: dox_queue took the lock already.
   /// With [MongoTransactions] it is the same, as dox_queue does not tell it
   /// that the job is unique.
-  static void _checkUnique(JobPayload payload) {
+  static void _checkUnique(JobPayload payload, String connection) {
     if (payload.unique == null) return;
+    String name = connection == Mongo.defaultName
+        ? ''
+        : ", connection: '$connection'";
     throw StateError(
       '${payload.job} is a ShouldBeUnique job. Its lock can not be a part of '
       'Mongo.transaction(). Dispatch it after the commit: '
-      'Mongo.afterCommit(() => job.dispatch()).',
+      'Mongo.afterCommit(() => job.dispatch()$name).',
     );
   }
 
@@ -121,7 +124,11 @@ class MongoQueueDriver extends QueueDriver implements MultiQueuePop, BulkPush {
     if (payloads.isEmpty) return;
     int now = QueueDriver.now();
     MongoSession? outer = Mongo.session(connection);
-    if (outer != null) payloads.forEach(_checkUnique);
+    if (outer != null) {
+      for (JobPayload payload in payloads) {
+        _checkUnique(payload, connection);
+      }
+    }
     List<BsonDocument> documents = <BsonDocument>[
       for (JobPayload payload in payloads)
         _document(payload, now, Duration.zero),

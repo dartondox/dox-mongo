@@ -95,9 +95,9 @@ abstract final class Mongo {
   ///
   /// [body] can run more than once, eg. when another transaction changed the
   /// same document. So it must change nothing outside of the database: use
-  /// [afterCommit] for that. And read a model in [body] before you calculate with its values, or use
-  /// `increment()`: with a model from outside, a second run calculates with the
-  /// result of the first one.
+  /// [afterCommit] for that. And read a model in [body] before you calculate
+  /// with its values, or use `increment()`: with a model from outside, a second
+  /// run calculates with the result of the first one.
   ///
   /// When a run does not come into effect, the models that it wrote are set
   /// back: `exists`, and what `save()`, `update()`, `delete()`, `restore()` and
@@ -154,7 +154,8 @@ abstract final class Mongo {
   ///
   /// In a transaction inside of another one, it waits for the outer one. An
   /// abort drops the callback. When the body runs again, only the callbacks of
-  /// the last run count.
+  /// the last run count. When the body itself calls `abortTransaction()` of the
+  /// [session] and there are callbacks, [transaction] throws.
   ///
   /// The callbacks run one after the other, in the order of the calls, and
   /// [transaction] waits for them. They are not a part of the transaction any
